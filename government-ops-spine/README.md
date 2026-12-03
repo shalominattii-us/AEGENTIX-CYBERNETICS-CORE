@@ -22,6 +22,23 @@ Ports authoritative public opportunities through Cybercore into Treasury Labs an
 - `POST /api/opportunities/:eventId/analyze`
 - `GET /api/opportunities/:eventId/state`
 
+### Cloudflare edge assess / swarm kickoff
+
+The `gov-opportunity-intake` Worker now also:
+
+- Assesses created/amended notices into Treasury analysis + Infinite Brain task plans
+- Assigns each plan task to a named swarm team by execution zone
+- Persists assessments and job assignments in D1 (`0002_assess_swarm.sql`)
+- Emits `opportunity.assessed` / `swarm.job.begun` outbox events
+- Exposes `POST /api/opportunities/assess-swarm` (same Bearer `INGEST_TOKEN` as ingest)
+
+```bash
+# Fixture dry-run — no Cloudflare account, D1, or secrets required
+npm run assess:swarm:dry-run
+```
+
+Live D1 still needs a real `database_id` (placeholder in `edge-intake/wrangler.jsonc` blocks deploy). Until then, use the dry-run path or `wrangler d1 migrations apply … --local` + `wrangler dev`.
+
 ## Run locally
 
 ```bash

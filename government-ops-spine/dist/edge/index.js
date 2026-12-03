@@ -1,8 +1,9 @@
 import { recordsFromFoundryDocument, parseDispositionList, parseNaicsList, selectFoundryRecords, opportunityFromFoundry } from '../foundry-bridge.js';
 import { formatSamDate, redactSecrets, searchSamGov } from '../sam-gov.js';
+import { assessAndAssignSwarm } from './assess-swarm.js';
 import { ingestAuthorized } from './auth.js';
 import { SAM_PUBLIC_OPPORTUNITIES_CSV, pullSamPublicExtract } from './public-extract.js';
-import { persistOpportunity } from './store.js';
+import { loadActiveOpportunities, loadOpportunityByEventId, persistAssessment, persistOpportunity } from './store.js';
 const MAX_BODY_BYTES = 1_048_576;
 export default {
     fetch(request, env) {
@@ -15,7 +16,32 @@ export default {
 export async function handleIntakeRequest(request, env) {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/health') {
-        return json({ ok: true, service: 'opportunity-intake', externalActionsBlocked: true });
+        return json({
+            ok: true,
+            service: 'opportunity-intake',
+            assessSwarm: true,
+            externalActionsBlocked: true
+        });
+    }
+    if (url.pathname === '/api/opportunities/assess-swarm') {
+        if (request.method !== 'POST')
+            return json({ error: 'Method not allowed' }, 405);
+        if (!await ingestAuthorized(request, env.INGEST_TOKEN))
+            return json({ error: 'Unauthorized' }, 401);
+        const body = await readLimitedBody(request);
+        if (!body.ok)
+            return json({ error: body.error }, body.status);
+        let parsed = {};
+        if (body.text.trim()) {
+            try {
+                parsed = JSON.parse(body.text);
+            }
+            catch {
+                return json({ error: 'Invalid JSON body' }, 400);
+            }
+        }
+        const summary = await handleAssessSwarm(env, parsed);
+        return json(summary, summary.errors.length && !summary.results.length ? 400 : 200);
     }
     if (url.pathname !== '/api/opportunities/ingest')
         return json({ error: 'Not found' }, 404);
@@ -42,6 +68,69 @@ export async function handleIntakeRequest(request, env) {
         secrets: []
     });
     return json(summary, summary.errors.length && !summary.results.length ? 400 : 200);
+}
+export async function handleAssessSwarm(env, body = {}) {
+    const opportunities = await resolveAssessTargets(env, body);
+    const results = [];
+    const errors = [];
+    const assessedAt = new Date().toISOString();
+    const beginJobs = !(body && typeof body === 'object' && 'beginJobs' in body && body.beginJobs === false);
+    for (const opportunity of opportunities) {
+        try {
+            const kickoff = assessAndAssignSwarm(opportunity, { assessedAt, beginJobs });
+            await persistAssessment(env.DB, kickoff);
+            results.push(kickoff);
+        }
+        catch (error) {
+            errors.push({
+                eventId: opportunity.eventId,
+                message: error instanceof Error ? error.message : String(error)
+            });
+        }
+    }
+    return {
+        assessed: results.length,
+        begunJobs: results.reduce((sum, item) => sum + item.begunCount, 0),
+        blockedJobs: results.reduce((sum, item) => sum + item.blockedCount, 0),
+        queuedJobs: results.reduce((sum, item) => sum + item.queuedCount, 0),
+        results,
+        errors
+    };
+}
+async function resolveAssessTargets(env, body) {
+    if (Array.isArray(body)) {
+        return body.filter(isPublicOpportunity);
+    }
+    if (!body || typeof body !== 'object') {
+        return loadActiveOpportunities(env.DB, 50);
+    }
+    const payload = body;
+    if (Array.isArray(payload.opportunities)) {
+        return payload.opportunities.filter(isPublicOpportunity);
+    }
+    if (Array.isArray(payload.eventIds)) {
+        const loaded = [];
+        for (const eventId of payload.eventIds) {
+            if (typeof eventId !== 'string' || !eventId.trim())
+                continue;
+            const opportunity = await loadOpportunityByEventId(env.DB, eventId.trim());
+            if (opportunity)
+                loaded.push(opportunity);
+        }
+        return loaded;
+    }
+    const limit = typeof payload.limit === 'number' && payload.limit > 0 ? Math.min(Math.trunc(payload.limit), 100) : 50;
+    return loadActiveOpportunities(env.DB, limit);
+}
+function isPublicOpportunity(value) {
+    if (!value || typeof value !== 'object')
+        return false;
+    const candidate = value;
+    return typeof candidate.eventId === 'string'
+        && typeof candidate.externalId === 'string'
+        && typeof candidate.title === 'string'
+        && typeof candidate.summary === 'string'
+        && Array.isArray(candidate.provenance);
 }
 export async function handleScheduledIntake(env, options = {}) {
     const apiKey = env.SAM_GOV_API_KEY?.trim() ?? '';
@@ -141,16 +230,33 @@ async function persistLoaded(env, records, preloadErrors, options) {
     const naics = options.naics ?? parseNaicsList(env.FOUNDRY_INGEST_NAICS);
     const { selected, skipped } = selectFoundryRecords(records, { dispositions, naics });
     const results = [];
+    const assessments = [];
     const errors = [...preloadErrors];
+    const autoAssess = env.ASSESS_SWARM_ON_INGEST?.trim().toLowerCase() !== 'false';
     for (const record of selected) {
         try {
-            results.push(await persistOpportunity(env.DB, { sourceRunId: options.sourceRunId, receivedAt: options.receivedAt, opportunity: record.opportunity }));
+            const receipt = await persistOpportunity(env.DB, { sourceRunId: options.sourceRunId, receivedAt: options.receivedAt, opportunity: record.opportunity });
+            results.push(receipt);
+            if (autoAssess && (receipt.disposition === 'created' || receipt.disposition === 'amended')) {
+                const opportunity = { ...record.opportunity, eventId: receipt.eventId };
+                try {
+                    const kickoff = assessAndAssignSwarm(opportunity, { assessedAt: options.receivedAt });
+                    await persistAssessment(env.DB, kickoff);
+                    assessments.push(kickoff);
+                }
+                catch (error) {
+                    errors.push({
+                        externalId: record.externalId,
+                        message: redactSecrets(error instanceof Error ? error.message : String(error), options.secrets)
+                    });
+                }
+            }
         }
         catch (error) {
             errors.push({ externalId: record.externalId, message: redactSecrets(error instanceof Error ? error.message : String(error), options.secrets) });
         }
     }
-    return { sourceRunId: options.sourceRunId, loaded: records.length, selected: selected.length, skipped, results, errors };
+    return { sourceRunId: options.sourceRunId, loaded: records.length, selected: selected.length, skipped, results, assessments, errors };
 }
 async function readLimitedBody(request) {
     if (!request.body)
