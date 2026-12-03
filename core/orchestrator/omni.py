@@ -148,6 +148,27 @@ class OmniSwarm:
             "dispatch": dispatch,
         }
 
+    def block_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop an active job when edge reassessment flips it to blocked_review."""
+        job_id = str(job.get("jobId") or "").strip()
+        if not job_id:
+            return {"status": "error", "reason": "jobId is required"}
+        previous = self._active_jobs.pop(job_id, None)
+        ev = {
+            "id": str(uuid.uuid4()),
+            "ts": time.time(),
+            "type": "job_blocked",
+            "jobId": job_id,
+            "teamId": job.get("teamId"),
+            "title": job.get("title"),
+            "opportunityEventId": job.get("opportunityEventId"),
+            "reason": job.get("reason") or "blocked_review",
+            "hadActivePickup": bool(previous),
+            "externalActionsBlocked": True,
+        }
+        self._record(ev)
+        return {"status": "blocked", "jobId": job_id, "event": ev, "externalActionsBlocked": True}
+
     def get_status(self) -> Dict[str, Any]:
         last = self._events[-1] if self._events else None
         return {

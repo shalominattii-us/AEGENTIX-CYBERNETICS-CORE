@@ -4,7 +4,7 @@ import { Pool } from 'pg';
 import { PostgresOpportunityRepository } from './postgres.js';
 import { GovernmentOpsRuntime } from './runtime.js';
 import { runtimeSink } from './foundry-bridge.js';
-import { dispatchBegunJob } from './omniswarm-bridge.js';
+import { dispatchBegunJob, revokeBlockedJob } from './omniswarm-bridge.js';
 const D1_QUERY = 'https://api.cloudflare.com/client/v4/accounts';
 export async function pullEdgeOutbox(options) {
     const accountId = options.accountId.trim();
@@ -25,7 +25,15 @@ export async function pullEdgeOutbox(options) {
         try {
             const envelope = parseEnvelope(row.payload_json);
             if (!envelope) {
-                // Mark non-intake rows published so they cannot stall opportunity handoff.
+                // Never publish malformed opportunity.* envelopes — leave them for retry.
+                if (row.event_type.startsWith('opportunity.')) {
+                    summary.errors.push({
+                        id: row.id,
+                        message: `Malformed intake envelope for ${row.event_type}; left unpublished for retry`
+                    });
+                    continue;
+                }
+                // Mark truly non-intake rows published so they cannot stall opportunity handoff.
                 await markPublished(fetchImpl, accountId, databaseId, apiToken, publishedAt, row.id);
                 summary.ignored += 1;
                 summary.errors.push({ id: row.id, message: `Skipped non-intake outbox event ${row.event_type}` });
@@ -48,6 +56,16 @@ export async function pullEdgeOutbox(options) {
     const omniEnabled = options.omniSwarm?.enabled !== false && Boolean(options.omniSwarm?.gatewayUrl);
     if (omniEnabled && options.omniSwarm) {
         await bridgeUnbridgedBegunJobs({
+            fetchImpl,
+            accountId,
+            databaseId,
+            apiToken,
+            publishedAt,
+            limit,
+            omniSwarm: options.omniSwarm,
+            summary
+        });
+        await revokeBlockedBridgedJobs({
             fetchImpl,
             accountId,
             databaseId,
@@ -106,6 +124,58 @@ async function bridgeUnbridgedBegunJobs(input) {
                 externalId: row.job_id,
                 eventType: 'swarm.job.begun',
                 bridgeStatus: bridge.status
+            });
+        }
+        catch (error) {
+            input.summary.errors.push({
+                message: redactToken(`${row.job_id}: ${error instanceof Error ? error.message : String(error)}`, input.apiToken)
+            });
+        }
+    }
+}
+async function revokeBlockedBridgedJobs(input) {
+    let jobs = [];
+    try {
+        jobs = await d1Query(input.fetchImpl, input.accountId, input.databaseId, input.apiToken, `select job_id, event_id, task_id, team_id, zone, title, kind, assignment_json
+       from swarm_job_assignments
+       where status = 'blocked_review' and bridged_at is not null and revoked_at is null
+       order by job_id
+       limit ?`, [input.limit]);
+    }
+    catch (error) {
+        input.summary.errors.push({
+            message: redactToken(`swarm revoke query failed: ${error instanceof Error ? error.message : String(error)}`, input.apiToken)
+        });
+        return;
+    }
+    for (const row of jobs) {
+        try {
+            const job = begunJobFromRow(row);
+            const revoke = await revokeBlockedJob(job, {
+                gatewayUrl: input.omniSwarm.gatewayUrl,
+                token: input.omniSwarm.token,
+                dryRun: input.omniSwarm.dryRun,
+                fetchImpl: input.omniSwarm.fetchImpl ?? input.fetchImpl
+            });
+            if (revoke.status === 'dry-run') {
+                input.summary.results.push({
+                    id: 0,
+                    externalId: row.job_id,
+                    eventType: 'swarm.job.blocked',
+                    bridgeStatus: revoke.status
+                });
+                continue;
+            }
+            if (revoke.status !== 'blocked') {
+                input.summary.errors.push({ message: `${row.job_id}: ${revoke.error ?? revoke.status}` });
+                continue;
+            }
+            await d1Query(input.fetchImpl, input.accountId, input.databaseId, input.apiToken, `update swarm_job_assignments set revoked_at = ? where job_id = ? and revoked_at is null`, [input.publishedAt, row.job_id]);
+            input.summary.results.push({
+                id: 0,
+                externalId: row.job_id,
+                eventType: 'swarm.job.blocked',
+                bridgeStatus: revoke.status
             });
         }
         catch (error) {

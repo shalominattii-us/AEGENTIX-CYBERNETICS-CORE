@@ -115,7 +115,14 @@ export async function persistAssessment(db: IntakeSql, kickoff: OpportunityAsses
            status = excluded.status,
            begun_at = coalesce(swarm_job_assignments.begun_at, excluded.begun_at),
            assignment_json = excluded.assignment_json,
-           bridged_at = swarm_job_assignments.bridged_at`
+           bridged_at = case
+             when excluded.status = 'begun' and swarm_job_assignments.status != 'begun' then null
+             else swarm_job_assignments.bridged_at
+           end,
+           revoked_at = case
+             when excluded.status = 'begun' then null
+             else swarm_job_assignments.revoked_at
+           end`
       ).bind(
         assignment.jobId,
         kickoff.assessmentId,

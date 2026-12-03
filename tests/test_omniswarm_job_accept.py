@@ -50,3 +50,20 @@ def test_accept_job_paused_does_not_record_pickup():
     )
     assert result["status"] == "paused"
     assert swarm.get_status()["active_jobs"] == 0
+
+
+def test_block_job_drops_active_pickup():
+    swarm = OmniSwarm(event_path="data/test_omni_swarm_events.jsonl")
+    swarm.accept_job(
+        {
+            "jobId": "JOB-to-block",
+            "teamId": "swarm-ai",
+            "title": "Produce architecture",
+            "externalActionsBlocked": True,
+            "opportunityEventId": "sam:NOTICE-1",
+        }
+    )
+    assert swarm.get_status()["active_jobs"] == 1
+    blocked = swarm.block_job({"jobId": "JOB-to-block", "teamId": "swarm-ai", "reason": "blocked_review"})
+    assert blocked["status"] == "blocked"
+    assert swarm.get_status()["active_jobs"] == 0

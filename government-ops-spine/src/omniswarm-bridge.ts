@@ -94,7 +94,7 @@ export async function dispatchBegunJob(
     let parsed: unknown = text;
     try { parsed = text ? JSON.parse(text) : {}; }
     catch { /* keep text */ }
-    const gatewayStatus = isRecord(parsed) ? String(parsed.status ?? '') : '';
+    const gatewayStatus = extractGatewayStatus(parsed);
     if (!response.ok || gatewayStatus === 'paused') {
       return {
         ...base,
@@ -148,4 +148,68 @@ export async function bridgeOutboxPayload(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Prefer top-level status; also unwrap FastAPI `{ detail: { status } }` shapes. */
+export function extractGatewayStatus(parsed: unknown): string {
+  if (!isRecord(parsed)) return '';
+  if (typeof parsed.status === 'string' && parsed.status.trim()) return parsed.status.trim();
+  if (isRecord(parsed.detail) && typeof parsed.detail.status === 'string') {
+    return parsed.detail.status.trim();
+  }
+  return '';
+}
+
+export async function revokeBlockedJob(
+  job: SwarmJobBegunPayload,
+  options: OmniSwarmBridgeOptions
+): Promise<OmniSwarmBridgeResult> {
+  const gatewayUrl = normalizeGatewayUrl(options.gatewayUrl);
+  const gatewayPath = `${gatewayUrl}/api/v1/swarm/jobs/block`;
+  const base: OmniSwarmBridgeResult = {
+    status: 'dry-run',
+    dryRun: Boolean(options.dryRun),
+    jobId: job.jobId,
+    teamId: job.teamId,
+    gatewayPath
+  };
+  const body = {
+    jobId: job.jobId,
+    teamId: job.teamId,
+    title: job.title,
+    taskId: job.taskId,
+    zone: job.zone,
+    opportunityEventId: job.opportunityEventId,
+    kind: job.kind,
+    specialists: job.specialists,
+    externalActionsBlocked: true
+  };
+  if (options.dryRun) return { ...base, status: 'dry-run', response: { wouldPost: body } };
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (options.token?.trim()) headers.authorization = `Bearer ${options.token.trim()}`;
+  try {
+    const response = await fetchImpl(gatewayPath, { method: 'POST', headers, body: JSON.stringify(body) });
+    const text = await response.text();
+    let parsed: unknown = text;
+    try { parsed = text ? JSON.parse(text) : {}; }
+    catch { /* keep text */ }
+    if (!response.ok) {
+      return {
+        ...base,
+        dryRun: false,
+        status: 'error',
+        error: `gateway ${response.status}: ${typeof parsed === 'string' ? parsed.slice(0, 240) : JSON.stringify(parsed).slice(0, 240)}`,
+        response: parsed
+      };
+    }
+    return { ...base, dryRun: false, status: 'blocked', response: parsed };
+  } catch (error) {
+    return {
+      ...base,
+      dryRun: false,
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error)
+    };
+  }
 }

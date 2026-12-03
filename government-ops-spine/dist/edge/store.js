@@ -57,7 +57,14 @@ export async function persistAssessment(db, kickoff) {
            status = excluded.status,
            begun_at = coalesce(swarm_job_assignments.begun_at, excluded.begun_at),
            assignment_json = excluded.assignment_json,
-           bridged_at = swarm_job_assignments.bridged_at`).bind(assignment.jobId, kickoff.assessmentId, assignment.opportunityEventId, assignment.taskId, assignment.teamId, assignment.zone, assignment.title, assignment.kind, assignment.status, assignment.begunAt ?? null, JSON.stringify(assignment)));
+           bridged_at = case
+             when excluded.status = 'begun' and swarm_job_assignments.status != 'begun' then null
+             else swarm_job_assignments.bridged_at
+           end,
+           revoked_at = case
+             when excluded.status = 'begun' then null
+             else swarm_job_assignments.revoked_at
+           end`).bind(assignment.jobId, kickoff.assessmentId, assignment.opportunityEventId, assignment.taskId, assignment.teamId, assignment.zone, assignment.title, assignment.kind, assignment.status, assignment.begunAt ?? null, JSON.stringify(assignment)));
     }
     await db.batch(statements);
 }

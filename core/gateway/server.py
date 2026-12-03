@@ -958,16 +958,37 @@ def accept_swarm_job(req: SwarmJobAcceptRequest, request: Request):
     result = ctx.swarm.accept_job(req.model_dump())
     status = str(result.get("status") or "")
     if status == "paused":
-        # Retryable: do not ack the edge job as bridged while the swarm is paused.
+        # Retryable: flat JSON body (not FastAPI detail wrapper) so the bridge can read status.
         audit_event("gateway.swarm.job_accept", actor=actor, outcome="retry", detail={"jobId": req.jobId, "status": status})
-        raise HTTPException(status_code=503, detail=result)
+        return JSONResponse(status_code=503, content=result)
     if status in {"error", "blocked"}:
         audit_event("gateway.swarm.job_accept", actor=actor, outcome="denied", detail={"jobId": req.jobId, "status": status})
-        raise HTTPException(status_code=400, detail=result)
+        return JSONResponse(status_code=400, content=result)
     if status != "picked_up":
         audit_event("gateway.swarm.job_accept", actor=actor, outcome="error", detail={"jobId": req.jobId, "status": status})
-        raise HTTPException(status_code=502, detail=result)
+        return JSONResponse(status_code=502, content=result)
     audit_event("gateway.swarm.job_accept", actor=actor, outcome="ok", detail={"jobId": req.jobId, "teamId": req.teamId, "status": status})
+    return result
+
+
+@app.post("/api/v1/swarm/jobs/block")
+def block_swarm_job(req: SwarmJobAcceptRequest, request: Request):
+    """Revoke a previously accepted job when edge reassessment requires human review."""
+    actor = _require_api_auth(request, "swarm.jobs.block")
+    if not ctx.swarm:
+        raise HTTPException(status_code=503, detail="Omni swarm not initialized")
+    if not hasattr(ctx.swarm, "block_job"):
+        raise HTTPException(status_code=501, detail="Omni swarm does not support job block")
+    result = ctx.swarm.block_job(
+        {
+            "jobId": req.jobId,
+            "teamId": req.teamId,
+            "title": req.title,
+            "opportunityEventId": req.opportunityEventId,
+            "reason": "blocked_review",
+        }
+    )
+    audit_event("gateway.swarm.job_block", actor=actor, outcome="ok", detail={"jobId": req.jobId, "status": result.get("status")})
     return result
 
 

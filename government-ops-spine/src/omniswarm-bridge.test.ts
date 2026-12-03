@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assessAndAssignSwarm } from './edge/assess-swarm.js';
-import { bridgeOutboxPayload, dispatchBegunJob } from './omniswarm-bridge.js';
+import { bridgeOutboxPayload, dispatchBegunJob, revokeBlockedJob } from './omniswarm-bridge.js';
 import type { PublicOpportunity } from './types.js';
 
 const fixture: PublicOpportunity = {
@@ -92,4 +92,37 @@ test('dispatchBegunJob treats paused gateway responses as retryable, not picked_
     fetchImpl: async () => Response.json({ status: 'paused', reason: 'swarm_paused' }, { status: 503 })
   });
   assert.equal(result.status, 'paused');
+});
+
+test('dispatchBegunJob unwraps FastAPI detail.status for paused responses', async () => {
+  const result = await dispatchBegunJob({
+    jobId: 'JOB-paused-detail',
+    teamId: 'swarm-ai',
+    title: 'Produce architecture',
+    opportunityEventId: 'sam:NOTICE-1',
+    externalActionsBlocked: true
+  }, {
+    gatewayUrl: 'http://gateway.test',
+    fetchImpl: async () => Response.json({ detail: { status: 'paused', reason: 'swarm_paused' } }, { status: 503 })
+  });
+  assert.equal(result.status, 'paused');
+});
+
+test('revokeBlockedJob posts to the gateway block route', async () => {
+  const paths: string[] = [];
+  const result = await revokeBlockedJob({
+    jobId: 'JOB-block-1',
+    teamId: 'swarm-ai',
+    title: 'Produce architecture',
+    opportunityEventId: 'sam:NOTICE-1',
+    externalActionsBlocked: true
+  }, {
+    gatewayUrl: 'http://gateway.test',
+    fetchImpl: async (input) => {
+      paths.push(String(input));
+      return Response.json({ status: 'blocked', jobId: 'JOB-block-1' });
+    }
+  });
+  assert.equal(result.status, 'blocked');
+  assert.equal(paths[0], 'http://gateway.test/api/v1/swarm/jobs/block');
 });

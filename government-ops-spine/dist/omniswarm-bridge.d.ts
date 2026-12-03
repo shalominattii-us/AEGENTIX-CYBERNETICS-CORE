@@ -35,3 +35,6 @@ export declare function bridgeOutboxPayload(eventType: string, payloadJson: stri
     status: 'ignored';
     eventType: string;
 }>;
+/** Prefer top-level status; also unwrap FastAPI `{ detail: { status } }` shapes. */
+export declare function extractGatewayStatus(parsed: unknown): string;
+export declare function revokeBlockedJob(job: SwarmJobBegunPayload, options: OmniSwarmBridgeOptions): Promise<OmniSwarmBridgeResult>;
