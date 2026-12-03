@@ -127,6 +127,7 @@ async def custom_404_handler(request: Request, exc: Exception):
                 {"path": "/api/v1/orchestrator/dispatch", "method": "POST", "desc": "Dispatch Autonomous Swarm Objective"},
                 {"path": "/api/v1/swarm/status", "method": "GET", "desc": "Swarm Roster & Resource Telemetry"},
                 {"path": "/api/v1/swarm/control", "method": "POST", "desc": "Manual Resource Intervention (Pause/Resume/Throttle)"},
+                {"path": "/api/v1/swarm/jobs/accept", "method": "POST", "desc": "Accept begun gov-ops assess/swarm job into OmniSwarm"},
                 {"path": "/api/v1/treasury/status", "method": "GET", "desc": "Mother Vessel Treasury Balances"},
             ]
         }
@@ -160,6 +161,18 @@ class ObjectiveRequest(BaseModel):
     objective: str
     caller_agent_id: str = "AEG-CLIENT"
     security_clearance: int = 3
+
+
+class SwarmJobAcceptRequest(BaseModel):
+    jobId: str
+    teamId: str
+    title: str
+    taskId: Optional[str] = None
+    zone: Optional[str] = None
+    opportunityEventId: Optional[str] = None
+    kind: Optional[str] = None
+    specialists: Optional[List[str]] = None
+    externalActionsBlocked: bool = True
 
 
 class ChatCompletionRequest(BaseModel):
@@ -932,6 +945,51 @@ def control_swarm_resources(req: SwarmControlRequest, request: Request):
         return {"status": "THROTTLED", "delay_ms": req.throttle_delay_ms}
     else:
         raise HTTPException(status_code=400, detail=f"Unknown control action: {req.action}")
+
+
+@app.post("/api/v1/swarm/jobs/accept")
+def accept_swarm_job(req: SwarmJobAcceptRequest, request: Request):
+    """Bridge begun edge assess/swarm jobs into OmniSwarm team pickup."""
+    actor = _require_api_auth(request, "swarm.jobs.accept")
+    if not ctx.swarm:
+        raise HTTPException(status_code=503, detail="Omni swarm not initialized")
+    if not hasattr(ctx.swarm, "accept_job"):
+        raise HTTPException(status_code=501, detail="Omni swarm does not support job accept")
+    result = ctx.swarm.accept_job(req.model_dump())
+    status = str(result.get("status") or "")
+    if status == "paused":
+        # Retryable: flat JSON body (not FastAPI detail wrapper) so the bridge can read status.
+        audit_event("gateway.swarm.job_accept", actor=actor, outcome="retry", detail={"jobId": req.jobId, "status": status})
+        return JSONResponse(status_code=503, content=result)
+    if status in {"error", "blocked"}:
+        audit_event("gateway.swarm.job_accept", actor=actor, outcome="denied", detail={"jobId": req.jobId, "status": status})
+        return JSONResponse(status_code=400, content=result)
+    if status != "picked_up":
+        audit_event("gateway.swarm.job_accept", actor=actor, outcome="error", detail={"jobId": req.jobId, "status": status})
+        return JSONResponse(status_code=502, content=result)
+    audit_event("gateway.swarm.job_accept", actor=actor, outcome="ok", detail={"jobId": req.jobId, "teamId": req.teamId, "status": status})
+    return result
+
+
+@app.post("/api/v1/swarm/jobs/block")
+def block_swarm_job(req: SwarmJobAcceptRequest, request: Request):
+    """Revoke a previously accepted job when edge reassessment requires human review."""
+    actor = _require_api_auth(request, "swarm.jobs.block")
+    if not ctx.swarm:
+        raise HTTPException(status_code=503, detail="Omni swarm not initialized")
+    if not hasattr(ctx.swarm, "block_job"):
+        raise HTTPException(status_code=501, detail="Omni swarm does not support job block")
+    result = ctx.swarm.block_job(
+        {
+            "jobId": req.jobId,
+            "teamId": req.teamId,
+            "title": req.title,
+            "opportunityEventId": req.opportunityEventId,
+            "reason": "blocked_review",
+        }
+    )
+    audit_event("gateway.swarm.job_block", actor=actor, outcome="ok", detail={"jobId": req.jobId, "status": result.get("status")})
+    return result
 
 
 @app.get("/api/v1/treasury/status")

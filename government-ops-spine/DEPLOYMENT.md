@@ -145,6 +145,28 @@ curl -X POST http://127.0.0.1:8787/api/opportunities/ingest \
   -H "authorization: Bearer $INGEST_TOKEN" \
   -H "content-type: application/json" \
   --data @../fixtures/foundry/workspace/latest-report.json
+# Assess active D1 opportunities and begin swarm jobs (internal only)
+curl -X POST http://127.0.0.1:8787/api/opportunities/assess-swarm \
+  -H "authorization: Bearer $INGEST_TOKEN" \
+  -H "content-type: application/json" \
+  --data '{"limit":25}'
+```
+
+Without a real Cloudflare `database_id` / secrets, use the spine fixture dry-run instead:
+
+```bash
+cd government-ops-spine
+npm run assess:swarm:dry-run
+npm run bridge:omniswarm:dry-run
+```
+
+To bridge live D1 begun swarm jobs into OmniSwarm during `ingest:edge` (reads `swarm_job_assignments`, not intake outbox):
+
+```bash
+export OMNISWARM_GATEWAY_URL="http://127.0.0.1:8000"
+export OMNISWARM_BRIDGE_TOKEN="your-aegentix-api-token"   # or rely on loopback auth
+# optional: OMNISWARM_BRIDGE_DRY_RUN=true
+npm run ingest:edge
 ```
 
 Foundry, or any webhook, posts a run directory's JSON (a canonical record, an array, or `latest-report.json`) to `POST /api/opportunities/ingest` with `Authorization: Bearer <INGEST_TOKEN>`. Optional header `x-source-run-id` labels the batch. `npm run deploy` refuses to run while `database_id` is still the placeholder `00000000-0000-4000-8000-000000000001`. A posted SAM.gov `opportunitiesData` dump is not a live API pull: without a Foundry intelligence label it is skipped by the `HUMAN_REVIEW` filter. The cron pull is the path that ingests official API notices without that label.

@@ -6,12 +6,18 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { hashOpportunity } from './intake.js';
 import { assertExternalActionAuthorized } from './pipeline.js';
-import { handleIntakeRequest, handleScheduledIntake, type IntakeBindings } from './edge/index.js';
-import type { IntakeSql } from './edge/store.js';
+import { handleAssessSwarm, handleIntakeRequest, handleScheduledIntake, type IntakeBindings } from './edge/index.js';
+import { loadActiveOpportunities, type IntakeSql } from './edge/store.js';
 import { pullEdgeOutbox } from './edge-pull.js';
 import type { PublicOpportunity } from './types.js';
 
-const migration = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../edge-intake/migrations/0001_intake.sql'), 'utf8');
+const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../edge-intake/migrations');
+const migration = [
+  readFileSync(path.join(migrationsDir, '0001_intake.sql'), 'utf8'),
+  readFileSync(path.join(migrationsDir, '0002_assess_swarm.sql'), 'utf8'),
+  readFileSync(path.join(migrationsDir, '0003_swarm_bridged_at.sql'), 'utf8'),
+  readFileSync(path.join(migrationsDir, '0004_swarm_revoked_at.sql'), 'utf8')
+].join('\n');
 const token = 'ingest-token-for-tests';
 const apiKey = 'unit-test-sam-key';
 
@@ -27,6 +33,9 @@ function database(): { sql: IntakeSql; raw: DatabaseSync } {
             async first<T>() {
               const row = raw.prepare(query).get(...(values as never[])) as T | undefined;
               return row ?? null;
+            },
+            async all<T>() {
+              return raw.prepare(query).all(...(values as never[])) as T[];
             },
             async run() {
               raw.prepare(query).run(...(values as never[]));
@@ -51,7 +60,15 @@ function database(): { sql: IntakeSql; raw: DatabaseSync } {
 }
 
 function env(sql: IntakeSql, extra: Partial<IntakeBindings> = {}): IntakeBindings {
-  return { DB: sql, INGEST_TOKEN: token, FOUNDRY_INGEST_NAICS: '541512,541715', FOUNDRY_INGEST_DISPOSITIONS: 'HUMAN_REVIEW', ...extra };
+  return {
+    DB: sql,
+    INGEST_TOKEN: token,
+    FOUNDRY_INGEST_NAICS: '541512,541715',
+    FOUNDRY_INGEST_DISPOSITIONS: 'HUMAN_REVIEW',
+    // Keep classic intake assertions stable; assess/swarm covered in dedicated tests.
+    ASSESS_SWARM_ON_INGEST: 'false',
+    ...extra
+  };
 }
 
 const foundryRecord = {
@@ -91,14 +108,280 @@ test('health is public and every other read is closed', async () => {
   const bindings = env(sql);
   const health = await handleIntakeRequest(new Request('https://intake.example/health'), bindings);
   assert.equal(health.status, 200);
-  const healthBody = await health.json() as { ok: boolean; service: string };
+  const healthBody = await health.json() as { ok: boolean; service: string; assessSwarm?: boolean };
   assert.equal(healthBody.ok, true);
   assert.equal(healthBody.service, 'opportunity-intake');
+  assert.equal(healthBody.assessSwarm, true);
   assert.equal(JSON.stringify(healthBody).includes('NOTICE-EDGE'), false);
   for (const pathName of ['/api/opportunities', '/api/opportunities/sam:NOTICE-EDGE-541512/state', '/admin', '/']) {
     const response = await handleIntakeRequest(new Request(`https://intake.example${pathName}`), bindings);
     assert.equal(response.status, 404, pathName);
   }
+});
+
+test('assess-swarm requires bearer auth and begins swarm jobs for active opportunities', async () => {
+  const { sql, raw } = database();
+  const bindings = env(sql, { ASSESS_SWARM_ON_INGEST: 'true' });
+  const denied = await handleIntakeRequest(new Request('https://intake.example/api/opportunities/assess-swarm', {
+    method: 'POST',
+    body: '{}'
+  }), bindings);
+  assert.equal(denied.status, 401);
+
+  const ingest = await handleIntakeRequest(authorized(JSON.stringify([{
+    ...foundryRecord,
+    description: 'The system shall provide cybersecurity agent API automation. Vendors must demonstrate NIST compliance. The prototype must be validated against an authority-approved test plan.'
+  }])), bindings);
+  assert.equal(ingest.status, 200);
+  const ingested = await ingest.json() as { assessments: Array<{ begunCount: number; blockedCount: number }> };
+  assert.equal(ingested.assessments.length, 1);
+  assert.ok((ingested.assessments[0]?.begunCount ?? 0) >= 5);
+  assert.equal(ingested.assessments[0]?.blockedCount, 0);
+  assert.ok(countOf(raw, 'opportunity_assessments') >= 1);
+  assert.ok(countOf(raw, 'swarm_job_assignments') >= 5);
+  // Assess/swarm must not pollute intake_outbox (spine pull expects envelopes only).
+  assert.equal(countOf(raw, 'intake_outbox'), 1);
+
+  const beforeReassessJobs = countOf(raw, 'swarm_job_assignments');
+  const reassess = await handleAssessSwarm(bindings, { eventIds: ['sam:NOTICE-EDGE-541512'] });
+  assert.equal(reassess.assessed, 1);
+  assert.ok(reassess.begunJobs >= 5);
+  assert.equal(countOf(raw, 'swarm_job_assignments'), beforeReassessJobs);
+  assert.equal(countOf(raw, 'intake_outbox'), 1);
+});
+
+test('loadActiveOpportunities accepts Workers D1 all() result shape', async () => {
+  const opportunity: PublicOpportunity = {
+    schemaVersion: '1.0.0',
+    eventId: 'sam:NOTICE-D1-SHAPE',
+    externalId: 'NOTICE-D1-SHAPE',
+    title: 'D1 shape fixture',
+    issuer: 'Public Authority',
+    jurisdiction: 'United States',
+    opportunityType: 'RFP',
+    eligibility: [],
+    requiredRegistrations: ['SAM.gov'],
+    summary: 'The system shall accept D1 result shapes.',
+    provenance: [{ system: 'SAM.gov', authority: 'official', url: 'https://sam.gov/opp/NOTICE-D1-SHAPE/view', retrievedAt: '2026-12-03T04:00:00Z' }]
+  };
+  const sql = {
+    prepare() {
+      return {
+        bind() {
+          return {
+            async first() { return null; },
+            async all() {
+              return { results: [{ opportunity_json: JSON.stringify(opportunity) }] };
+            },
+            async run() { return { success: true }; }
+          };
+        }
+      };
+    },
+    async batch() { return; }
+  } as IntakeSql;
+  const loaded = await loadActiveOpportunities(sql, 10);
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]?.externalId, 'NOTICE-D1-SHAPE');
+});
+
+test('edge pull marks non-intake outbox rows published so they cannot stall handoff', async () => {
+  const cloudToken = 'cloudflare-api-token-test';
+  const published: number[] = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { sql: string; params?: unknown[] };
+    if (body.sql.includes('from intake_outbox') && body.sql.startsWith('select')) {
+      return Response.json({
+        success: true,
+        result: [{
+          success: true,
+          results: [{
+            id: 9,
+            event_type: 'swarm.job.begun',
+            aggregate_id: 'sam:NOTICE-EDGE-541512',
+            payload_json: JSON.stringify({ jobId: 'JOB-1', teamId: 'swarm-ai' })
+          }]
+        }]
+      });
+    }
+    if (body.sql.startsWith('update intake_outbox')) {
+      published.push(Number(body.params?.[1]));
+    }
+    return Response.json({ success: true, result: [{ success: true, results: [] }] });
+  };
+  const summary = await pullEdgeOutbox({
+    accountId: 'a'.repeat(32),
+    databaseId: '00000000-0000-4000-8000-000000000001',
+    apiToken: cloudToken,
+    fetchImpl,
+    sink: {
+      async ingest() {
+        throw new Error('non-intake rows must not be ingested');
+      }
+    }
+  });
+  assert.equal(summary.published, 0);
+  assert.equal(summary.ignored, 1);
+  assert.deepEqual(published, [9]);
+  assert.match(summary.errors[0]?.message ?? '', /Skipped non-intake/);
+});
+
+test('edge pull leaves malformed opportunity envelopes unpublished for retry', async () => {
+  const cloudToken = 'cloudflare-api-token-test';
+  const published: number[] = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { sql: string; params?: unknown[] };
+    if (body.sql.includes('from intake_outbox') && body.sql.startsWith('select')) {
+      return Response.json({
+        success: true,
+        result: [{
+          success: true,
+          results: [{
+            id: 11,
+            event_type: 'opportunity.created',
+            aggregate_id: 'sam:NOTICE-BAD',
+            payload_json: JSON.stringify({ sourceRunId: 'x', receivedAt: '2026-12-03T00:00:00Z', opportunity: { eventId: 'sam:NOTICE-BAD' } })
+          }]
+        }]
+      });
+    }
+    if (body.sql.startsWith('update intake_outbox')) {
+      published.push(Number(body.params?.[1]));
+    }
+    return Response.json({ success: true, result: [{ success: true, results: [] }] });
+  };
+  const summary = await pullEdgeOutbox({
+    accountId: 'a'.repeat(32),
+    databaseId: '00000000-0000-4000-8000-000000000001',
+    apiToken: cloudToken,
+    fetchImpl,
+    sink: { async ingest() { throw new Error('must not ingest'); } }
+  });
+  assert.equal(summary.published, 0);
+  assert.deepEqual(published, []);
+  assert.match(summary.errors[0]?.message ?? '', /left unpublished/);
+});
+
+test('edge pull bridges unbridged begun swarm jobs from D1 assignments into OmniSwarm', async () => {
+  const cloudToken = 'cloudflare-api-token-test';
+  const bridged: string[] = [];
+  const gatewayBodies: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('/api/v1/swarm/jobs/accept')) {
+      gatewayBodies.push(String(init?.body));
+      return Response.json({ status: 'picked_up', jobId: 'JOB-bridge-1', teamId: 'swarm-ai' });
+    }
+    const body = JSON.parse(String(init?.body)) as { sql: string; params?: unknown[] };
+    if (body.sql.includes('from intake_outbox') && body.sql.startsWith('select')) {
+      return Response.json({ success: true, result: [{ success: true, results: [] }] });
+    }
+    if (body.sql.includes("status = 'begun'") && body.sql.includes('from swarm_job_assignments')) {
+      return Response.json({
+        success: true,
+        result: [{
+          success: true,
+          results: [{
+            job_id: 'JOB-bridge-1',
+            event_id: 'sam:NOTICE-BRIDGE',
+            task_id: 'TASK-002',
+            team_id: 'swarm-ai',
+            zone: 'AI',
+            title: 'Produce architecture',
+            kind: 'design',
+            assignment_json: JSON.stringify({
+              jobId: 'JOB-bridge-1',
+              teamId: 'swarm-ai',
+              title: 'Produce architecture',
+              opportunityEventId: 'sam:NOTICE-BRIDGE',
+              externalActionsBlocked: true
+            })
+          }]
+        }]
+      });
+    }
+    if (body.sql.includes("status = 'blocked_review'") && body.sql.includes('from swarm_job_assignments')) {
+      return Response.json({ success: true, result: [{ success: true, results: [] }] });
+    }
+    if (body.sql.startsWith('update swarm_job_assignments') && body.sql.includes('bridged_at')) {
+      bridged.push(String(body.params?.[1]));
+    }
+    return Response.json({ success: true, result: [{ success: true, results: [] }] });
+  };
+  const summary = await pullEdgeOutbox({
+    accountId: 'a'.repeat(32),
+    databaseId: '00000000-0000-4000-8000-000000000001',
+    apiToken: cloudToken,
+    fetchImpl,
+    sink: { async ingest() { throw new Error('no intake rows expected'); } },
+    omniSwarm: { gatewayUrl: 'http://gateway.test', token: 'bridge-token', fetchImpl }
+  });
+  assert.equal(summary.bridged, 1);
+  assert.deepEqual(bridged, ['JOB-bridge-1']);
+  assert.ok(gatewayBodies[0]?.includes('JOB-bridge-1'));
+});
+
+test('edge pull revokes bridged jobs that flipped to blocked_review', async () => {
+  const cloudToken = 'cloudflare-api-token-test';
+  const revoked: string[] = [];
+  const blockBodies: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('/api/v1/swarm/jobs/block')) {
+      blockBodies.push(String(init?.body));
+      return Response.json({ status: 'blocked', jobId: 'JOB-revoke-1' });
+    }
+    if (url.includes('/api/v1/swarm/jobs/accept')) {
+      throw new Error('accept must not run during revoke');
+    }
+    const body = JSON.parse(String(init?.body)) as { sql: string; params?: unknown[] };
+    if (body.sql.includes('from intake_outbox') && body.sql.startsWith('select')) {
+      return Response.json({ success: true, result: [{ success: true, results: [] }] });
+    }
+    if (body.sql.includes("status = 'begun'") && body.sql.includes('from swarm_job_assignments')) {
+      return Response.json({ success: true, result: [{ success: true, results: [] }] });
+    }
+    if (body.sql.includes("status = 'blocked_review'") && body.sql.includes('from swarm_job_assignments')) {
+      return Response.json({
+        success: true,
+        result: [{
+          success: true,
+          results: [{
+            job_id: 'JOB-revoke-1',
+            event_id: 'sam:NOTICE-REVOKE',
+            task_id: 'TASK-001',
+            team_id: 'swarm-kernel',
+            zone: 'KERNEL',
+            title: 'Research requirements',
+            kind: 'research',
+            assignment_json: JSON.stringify({
+              jobId: 'JOB-revoke-1',
+              teamId: 'swarm-kernel',
+              title: 'Research requirements',
+              opportunityEventId: 'sam:NOTICE-REVOKE',
+              externalActionsBlocked: true
+            })
+          }]
+        }]
+      });
+    }
+    if (body.sql.startsWith('update swarm_job_assignments') && body.sql.includes('revoked_at')) {
+      revoked.push(String(body.params?.[1]));
+    }
+    return Response.json({ success: true, result: [{ success: true, results: [] }] });
+  };
+  const summary = await pullEdgeOutbox({
+    accountId: 'a'.repeat(32),
+    databaseId: '00000000-0000-4000-8000-000000000001',
+    apiToken: cloudToken,
+    fetchImpl,
+    sink: { async ingest() { throw new Error('no intake rows expected'); } },
+    omniSwarm: { gatewayUrl: 'http://gateway.test', token: 'bridge-token', fetchImpl }
+  });
+  assert.equal(summary.bridged, 0);
+  assert.deepEqual(revoked, ['JOB-revoke-1']);
+  assert.ok(blockBodies[0]?.includes('JOB-revoke-1'));
+  assert.equal(summary.results.some((row) => row.eventType === 'swarm.job.blocked' && row.bridgeStatus === 'blocked'), true);
 });
 
 test('ingest requires the bearer token, maps SAM.gov as official, and dedupes by notice id', async () => {

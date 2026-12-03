@@ -5,6 +5,7 @@ export * from './intake.js';
 export * from './api.js';
 export * from './postgres.js';
 export * from './outbox.js';
+export * from './omniswarm-bridge.js';
 export * from './runtime.js';
 export * from './capability-indexer.js';
 export * from './capability-postgres.js';
