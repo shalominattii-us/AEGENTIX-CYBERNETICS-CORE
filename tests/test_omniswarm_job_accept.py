@@ -34,3 +34,19 @@ def test_accept_job_rejects_unblocked_external_actions():
         }
     )
     assert result["status"] == "blocked"
+
+
+def test_accept_job_paused_does_not_record_pickup():
+    swarm = OmniSwarm(event_path="data/test_omni_swarm_events.jsonl")
+    swarm.pause()
+    result = swarm.accept_job(
+        {
+            "jobId": "JOB-paused",
+            "teamId": "swarm-kernel",
+            "title": "Research requirements",
+            "externalActionsBlocked": True,
+            "opportunityEventId": "sam:NOTICE-1",
+        }
+    )
+    assert result["status"] == "paused"
+    assert swarm.get_status()["active_jobs"] == 0

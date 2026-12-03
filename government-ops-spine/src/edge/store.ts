@@ -114,7 +114,8 @@ export async function persistAssessment(db: IntakeSql, kickoff: OpportunityAsses
          on conflict(job_id) do update set
            status = excluded.status,
            begun_at = coalesce(swarm_job_assignments.begun_at, excluded.begun_at),
-           assignment_json = excluded.assignment_json`
+           assignment_json = excluded.assignment_json,
+           bridged_at = swarm_job_assignments.bridged_at`
       ).bind(
         assignment.jobId,
         kickoff.assessmentId,

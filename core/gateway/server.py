@@ -957,9 +957,16 @@ def accept_swarm_job(req: SwarmJobAcceptRequest, request: Request):
         raise HTTPException(status_code=501, detail="Omni swarm does not support job accept")
     result = ctx.swarm.accept_job(req.model_dump())
     status = str(result.get("status") or "")
+    if status == "paused":
+        # Retryable: do not ack the edge job as bridged while the swarm is paused.
+        audit_event("gateway.swarm.job_accept", actor=actor, outcome="retry", detail={"jobId": req.jobId, "status": status})
+        raise HTTPException(status_code=503, detail=result)
     if status in {"error", "blocked"}:
         audit_event("gateway.swarm.job_accept", actor=actor, outcome="denied", detail={"jobId": req.jobId, "status": status})
         raise HTTPException(status_code=400, detail=result)
+    if status != "picked_up":
+        audit_event("gateway.swarm.job_accept", actor=actor, outcome="error", detail={"jobId": req.jobId, "status": status})
+        raise HTTPException(status_code=502, detail=result)
     audit_event("gateway.swarm.job_accept", actor=actor, outcome="ok", detail={"jobId": req.jobId, "teamId": req.teamId, "status": status})
     return result
 

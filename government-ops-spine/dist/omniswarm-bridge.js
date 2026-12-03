@@ -57,12 +57,23 @@ export async function dispatchBegunJob(job, options) {
             parsed = text ? JSON.parse(text) : {};
         }
         catch { /* keep text */ }
-        if (!response.ok) {
+        const gatewayStatus = isRecord(parsed) ? String(parsed.status ?? '') : '';
+        if (!response.ok || gatewayStatus === 'paused') {
+            return {
+                ...base,
+                dryRun: false,
+                status: gatewayStatus === 'paused' ? 'paused' : 'error',
+                error: `gateway ${response.status}: ${typeof parsed === 'string' ? parsed.slice(0, 240) : JSON.stringify(parsed).slice(0, 240)}`,
+                response: parsed
+            };
+        }
+        if (gatewayStatus && gatewayStatus !== 'picked_up') {
             return {
                 ...base,
                 dryRun: false,
                 status: 'error',
-                error: `gateway ${response.status}: ${typeof parsed === 'string' ? parsed.slice(0, 240) : JSON.stringify(parsed).slice(0, 240)}`
+                error: `unexpected gateway status: ${gatewayStatus}`,
+                response: parsed
             };
         }
         return { ...base, dryRun: false, status: 'picked_up', response: parsed };
@@ -94,4 +105,7 @@ export async function bridgeOutboxPayload(eventType, payloadJson, options) {
         return { status: 'error', dryRun: Boolean(options.dryRun), jobId: '', teamId: '', gatewayPath: '', error: 'swarm.job.begun payload missing jobId/teamId/title' };
     }
     return dispatchBegunJob(parsed, options);
+}
+function isRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }

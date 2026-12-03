@@ -79,3 +79,17 @@ test('opportunity.assessed is ignored by the OmniSwarm bridge', async () => {
   });
   assert.equal(result.status, 'ignored');
 });
+
+test('dispatchBegunJob treats paused gateway responses as retryable, not picked_up', async () => {
+  const result = await dispatchBegunJob({
+    jobId: 'JOB-paused',
+    teamId: 'swarm-ai',
+    title: 'Produce architecture',
+    opportunityEventId: 'sam:NOTICE-1',
+    externalActionsBlocked: true
+  }, {
+    gatewayUrl: 'http://gateway.test',
+    fetchImpl: async () => Response.json({ status: 'paused', reason: 'swarm_paused' }, { status: 503 })
+  });
+  assert.equal(result.status, 'paused');
+});

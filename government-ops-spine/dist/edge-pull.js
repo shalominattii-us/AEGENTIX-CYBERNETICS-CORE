@@ -84,13 +84,22 @@ async function bridgeUnbridgedBegunJobs(input) {
                 dryRun: input.omniSwarm.dryRun,
                 fetchImpl: input.omniSwarm.fetchImpl ?? input.fetchImpl
             });
-            if (bridge.status === 'error' || bridge.status === 'blocked') {
+            // Only stamp bridged_at after a real OmniSwarm pickup. Dry-run / paused / errors stay retryable.
+            if (bridge.status === 'dry-run') {
+                input.summary.bridged += 1;
+                input.summary.results.push({
+                    id: 0,
+                    externalId: row.job_id,
+                    eventType: 'swarm.job.begun',
+                    bridgeStatus: bridge.status
+                });
+                continue;
+            }
+            if (bridge.status !== 'picked_up') {
                 input.summary.errors.push({ message: `${row.job_id}: ${bridge.error ?? bridge.status}` });
                 continue;
             }
-            if (!input.omniSwarm.dryRun) {
-                await d1Query(input.fetchImpl, input.accountId, input.databaseId, input.apiToken, `update swarm_job_assignments set bridged_at = ? where job_id = ? and bridged_at is null`, [input.publishedAt, row.job_id]);
-            }
+            await d1Query(input.fetchImpl, input.accountId, input.databaseId, input.apiToken, `update swarm_job_assignments set bridged_at = ? where job_id = ? and bridged_at is null`, [input.publishedAt, row.job_id]);
             input.summary.bridged += 1;
             input.summary.results.push({
                 id: 0,
@@ -122,7 +131,8 @@ function begunJobFromRow(row) {
         title: row.title,
         kind: row.kind,
         specialists: parsed.specialists,
-        opportunityEventId: parsed.opportunityEventId ?? row.event_id,
+        // Always prefer the durable assignment event_id so gateway pickups stay tied to the notice.
+        opportunityEventId: row.event_id || parsed.opportunityEventId,
         externalActionsBlocked: true
     };
 }
