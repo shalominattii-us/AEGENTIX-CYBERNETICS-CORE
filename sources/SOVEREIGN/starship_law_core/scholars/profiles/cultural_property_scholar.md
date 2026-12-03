@@ -11,4 +11,4 @@ Escalate cultural heritage, funerary, sacred-site, and related sensitive materia
 - Tribe-specific cultural protocols (control when present)
 
 ## Primary brief
-`content/legal_proctor_briefs/brief_tribal_data_sovereignty.md`
+`content/legal_proctor_briefs/brief_cultural_property.md`

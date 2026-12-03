@@ -30,6 +30,7 @@ Per-scholar mandates live under `scholars/profiles/`.
 - `content/legal_proctor_briefs/brief_eo_13175_tribal_consultation.md`
 - `content/legal_proctor_briefs/brief_isdeaa_self_determination.md`
 - `content/legal_proctor_briefs/brief_tribal_data_sovereignty.md`
+- `content/legal_proctor_briefs/brief_cultural_property.md`
 
 ## Hard boundary
 Platform “sovereign” labels are technical metaphors only. They do not create Tribal Nation status, treaty rights, enrollment, or Indian Country jurisdiction.

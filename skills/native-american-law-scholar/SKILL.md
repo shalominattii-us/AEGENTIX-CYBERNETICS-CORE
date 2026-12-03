@@ -21,7 +21,7 @@ Route to the narrowest scholar, then synthesize through the lead:
 | Tribal Consultation Scholar | `tribal_consultation_scholar` | EO 13175; tribal-implications triggers |
 | Self-Determination Scholar | `self_determination_scholar` | ISDEAA contracts/compacts; 25 CFR part 900 |
 | Tribal Data Governance Scholar | `tribal_data_governance_scholar` | Tribal data sovereignty; DUA controls |
-| Cultural Property Scholar | `cultural_property_scholar` | NAGPRA / NHPA / ARPA interfaces |
+| Cultural Property Scholar | `cultural_property_scholar` | NAGPRA / NHPA / ARPA interfaces (`brief_cultural_property.md`) |
 
 Registry: `sources/SOVEREIGN/starship_law_core/scholars/registry.json`
 

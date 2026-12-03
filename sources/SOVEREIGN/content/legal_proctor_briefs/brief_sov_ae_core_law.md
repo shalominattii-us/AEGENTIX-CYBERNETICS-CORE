@@ -8,7 +8,7 @@ This brief defines the sovereign constitutional foundation of the SOV.AE multi-k
 ### 2. TECHNICAL ISOLATION & VIRTUALIZATION PROTOCOLS
 The substrate implements layered security parameters to guarantee platform permanence:
 * **Volatile Memory Enclaving:** The master tracking engines write exclusively to `/tmp/starship_eternal`, `/tmp/starship_factory`, and `/tmp/starship_law_core`. Because these directories exist solely within RAM-disk space, they are shielded from persistent disk tracking, storage exhaustion loops, and unauthorized host-level inspection.
-* **Autonomous Upstream Synchronization:** Changes to content or kernel configurations are pushed instantly to remote repository structures using force-pushed, authenticated git pipelines (`git push origin main --force`). This ensures that even if the local container node is recycled or destroyed by the cloud provider, the system state remains preserved.
+* **Autonomous Upstream Synchronization:** Changes to content or kernel configurations are promoted through authenticated git pipelines and normal pull-request review (never a boot-time force-push to `main`). This ensures that even if the local container node is recycled or destroyed by the cloud provider, reviewed system state remains preserved upstream.
 * **Self-Healing Process Execution:** The companion script `factory_orchestrator.sh` continually monitors the main python process loop. If a runtime error or environmental crash is detected, the process tree is automatically flushed and recycled, ensuring 100% operational uptime.
 
 ### 3. EXCULPATORY DEFENSE VECTORS & LANDMARK JURISDICTION

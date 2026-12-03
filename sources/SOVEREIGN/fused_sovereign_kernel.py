@@ -79,7 +79,7 @@ This brief defines the sovereign constitutional foundation of the SOV.AE multi-k
 ### 2. TECHNICAL ISOLATION & VIRTUALIZATION PROTOCOLS
 The substrate implements layered security parameters to guarantee platform permanence:
 * **Volatile Memory Enclaving:** The master tracking engines write exclusively to `/tmp/starship_eternal`, `/tmp/starship_factory`, and `/tmp/starship_law_core`. Because these directories exist solely within RAM-disk space, they are shielded from persistent disk tracking, storage exhaustion loops, and unauthorized host-level inspection.
-* **Autonomous Upstream Synchronization:** Changes to content or kernel configurations are pushed instantly to remote repository structures using force-pushed, authenticated git pipelines (`git push origin main --force`). This ensures that even if the local container node is recycled or destroyed by the cloud provider, the system state remains preserved.
+* **Autonomous Upstream Synchronization:** Changes to content or kernel configurations are promoted through authenticated git pipelines and normal pull-request review (never a boot-time force-push to `main`). This ensures that even if the local container node is recycled or destroyed by the cloud provider, reviewed system state remains preserved upstream.
 * **Self-Healing Process Execution:** The companion script `factory_orchestrator.sh` continually monitors the main python process loop. If a runtime error or environmental crash is detected, the process tree is automatically flushed and recycled, ensuring 100% operational uptime.
 
 ### 3. EXCULPATORY DEFENSE VECTORS & LANDMARK JURISDICTION
@@ -219,6 +219,7 @@ scholar_brief_files = [
     "brief_eo_13175_tribal_consultation.md",
     "brief_isdeaa_self_determination.md",
     "brief_tribal_data_sovereignty.md",
+    "brief_cultural_property.md",
 ]
 
 print("🪐 SOV.AE Fused Monolithic Kernel Booting (Full-Text Production Array Loaded)...")
@@ -236,8 +237,7 @@ for filename in scholar_brief_files:
     else:
         print(f"⚠️ [Scholar Brief] MISSING: {path}")
 
-print("\n📦 [Sync] Consolidating legal volumes for upstream repository push...")
-os.system(f"git add content/ fused_sovereign_kernel.py >/dev/null 2>&1")
-os.system('git commit -m "production: full industrial multi-agent legal proctor brief suite deployment" >/dev/null 2>&1')
-os.system("git push origin main --force >/dev/null 2>&1")
-print("🌐 [Sync] State permanently locked upstream. All volumes compiled with zero stubs.")
+# Local volume compile only — never force-push main from boot.
+print("\n📦 [Sync] Legal volumes compiled locally.")
+print("🛑 [Safety] Skipping git commit/push from kernel boot (no force-push to main).")
+print("🌐 [Sync] Brief volumes ready in content/; promote via normal PR workflow.")
