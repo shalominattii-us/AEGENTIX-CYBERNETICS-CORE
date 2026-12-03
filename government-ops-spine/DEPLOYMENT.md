@@ -160,7 +160,7 @@ npm run assess:swarm:dry-run
 npm run bridge:omniswarm:dry-run
 ```
 
-To bridge live D1 `swarm.job.begun` events into OmniSwarm after `ingest:edge`:
+To bridge live D1 begun swarm jobs into OmniSwarm during `ingest:edge` (reads `swarm_job_assignments`, not intake outbox):
 
 ```bash
 export OMNISWARM_GATEWAY_URL="http://127.0.0.1:8000"

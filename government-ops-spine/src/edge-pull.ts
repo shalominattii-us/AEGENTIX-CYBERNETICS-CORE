@@ -5,7 +5,7 @@ import { PostgresOpportunityRepository } from './postgres.js';
 import { GovernmentOpsRuntime } from './runtime.js';
 import { runtimeSink, type OpportunitySink } from './foundry-bridge.js';
 import type { IntakeEnvelope } from './intake.js';
-import { bridgeOutboxPayload, type OmniSwarmBridgeOptions } from './omniswarm-bridge.js';
+import { dispatchBegunJob, type OmniSwarmBridgeOptions, type SwarmJobBegunPayload } from './omniswarm-bridge.js';
 
 const D1_QUERY = 'https://api.cloudflare.com/client/v4/accounts';
 
@@ -36,6 +36,17 @@ interface OutboxRow {
   payload_json: string;
 }
 
+interface BegunJobRow {
+  job_id: string;
+  event_id: string;
+  task_id: string;
+  team_id: string;
+  zone: string;
+  title: string;
+  kind: string;
+  assignment_json: string;
+}
+
 export async function pullEdgeOutbox(options: EdgePullOptions): Promise<EdgePullSummary> {
   const accountId = options.accountId.trim();
   const databaseId = options.databaseId.trim();
@@ -51,65 +62,141 @@ export async function pullEdgeOutbox(options: EdgePullOptions): Promise<EdgePull
     [limit]
   );
   const summary: EdgePullSummary = { claimed: rows.length, published: 0, bridged: 0, ignored: 0, results: [], errors: [] };
-  const omniEnabled = options.omniSwarm?.enabled !== false && Boolean(options.omniSwarm?.gatewayUrl);
 
   for (const row of rows) {
     try {
-      if (row.event_type.startsWith('opportunity.') && row.event_type !== 'opportunity.assessed') {
-        const envelope = parseEnvelope(row.payload_json);
-        if (!envelope) {
-          summary.errors.push({ id: row.id, message: 'Outbox payload is not an intake envelope' });
-          continue;
-        }
-        const receipt = await options.sink.ingest(envelope);
+      const envelope = parseEnvelope(row.payload_json);
+      if (!envelope) {
+        // Mark non-intake rows published so they cannot stall opportunity handoff.
         await markPublished(fetchImpl, accountId, databaseId, apiToken, publishedAt, row.id);
-        summary.published += 1;
-        summary.results.push({
-          id: row.id,
-          externalId: envelope.opportunity?.externalId,
-          disposition: receipt.result.disposition,
-          eventType: row.event_type
-        });
+        summary.ignored += 1;
+        summary.errors.push({ id: row.id, message: `Skipped non-intake outbox event ${row.event_type}` });
         continue;
       }
-
-      if (row.event_type === 'swarm.job.begun' || row.event_type === 'opportunity.assessed') {
-        if (row.event_type === 'swarm.job.begun' && omniEnabled && options.omniSwarm) {
-          const bridge = await bridgeOutboxPayload(row.event_type, row.payload_json, {
-            gatewayUrl: options.omniSwarm.gatewayUrl,
-            token: options.omniSwarm.token,
-            dryRun: options.omniSwarm.dryRun,
-            fetchImpl: options.omniSwarm.fetchImpl ?? fetchImpl
-          });
-          if ('eventType' in bridge && bridge.status === 'ignored') {
-            summary.ignored += 1;
-          } else if (bridge.status === 'error' || bridge.status === 'blocked') {
-            summary.errors.push({ id: row.id, message: bridge.error ?? bridge.status });
-            continue;
-          } else {
-            summary.bridged += 1;
-            summary.results.push({
-              id: row.id,
-              eventType: row.event_type,
-              bridgeStatus: bridge.status,
-              externalId: 'jobId' in bridge ? bridge.jobId : undefined
-            });
-          }
-        } else {
-          summary.ignored += 1;
-          summary.results.push({ id: row.id, eventType: row.event_type, bridgeStatus: 'ignored' });
-        }
-        await markPublished(fetchImpl, accountId, databaseId, apiToken, publishedAt, row.id);
-        summary.published += 1;
-        continue;
-      }
-
-      summary.errors.push({ id: row.id, message: `Unsupported outbox event_type: ${row.event_type}` });
+      const receipt = await options.sink.ingest(envelope);
+      await markPublished(fetchImpl, accountId, databaseId, apiToken, publishedAt, row.id);
+      summary.published += 1;
+      summary.results.push({
+        id: row.id,
+        externalId: envelope.opportunity?.externalId,
+        disposition: receipt.result.disposition,
+        eventType: row.event_type
+      });
     } catch (error) {
       summary.errors.push({ id: row.id, message: redactToken(error instanceof Error ? error.message : String(error), apiToken) });
     }
   }
+
+  const omniEnabled = options.omniSwarm?.enabled !== false && Boolean(options.omniSwarm?.gatewayUrl);
+  if (omniEnabled && options.omniSwarm) {
+    await bridgeUnbridgedBegunJobs({
+      fetchImpl,
+      accountId,
+      databaseId,
+      apiToken,
+      publishedAt,
+      limit,
+      omniSwarm: options.omniSwarm,
+      summary
+    });
+  }
+
   return summary;
+}
+
+async function bridgeUnbridgedBegunJobs(input: {
+  fetchImpl: typeof fetch;
+  accountId: string;
+  databaseId: string;
+  apiToken: string;
+  publishedAt: string;
+  limit: number;
+  omniSwarm: OmniSwarmBridgeOptions;
+  summary: EdgePullSummary;
+}): Promise<void> {
+  let jobs: BegunJobRow[] = [];
+  try {
+    jobs = await d1Query<BegunJobRow>(
+      input.fetchImpl,
+      input.accountId,
+      input.databaseId,
+      input.apiToken,
+      `select job_id, event_id, task_id, team_id, zone, title, kind, assignment_json
+       from swarm_job_assignments
+       where status = 'begun' and bridged_at is null
+       order by job_id
+       limit ?`,
+      [input.limit]
+    );
+  } catch (error) {
+    input.summary.errors.push({
+      message: redactToken(
+        `swarm bridge query failed: ${error instanceof Error ? error.message : String(error)}`,
+        input.apiToken
+      )
+    });
+    return;
+  }
+
+  for (const row of jobs) {
+    try {
+      const job = begunJobFromRow(row);
+      const bridge = await dispatchBegunJob(job, {
+        gatewayUrl: input.omniSwarm.gatewayUrl,
+        token: input.omniSwarm.token,
+        dryRun: input.omniSwarm.dryRun,
+        fetchImpl: input.omniSwarm.fetchImpl ?? input.fetchImpl
+      });
+      if (bridge.status === 'error' || bridge.status === 'blocked') {
+        input.summary.errors.push({ message: `${row.job_id}: ${bridge.error ?? bridge.status}` });
+        continue;
+      }
+      if (!input.omniSwarm.dryRun) {
+        await d1Query(
+          input.fetchImpl,
+          input.accountId,
+          input.databaseId,
+          input.apiToken,
+          `update swarm_job_assignments set bridged_at = ? where job_id = ? and bridged_at is null`,
+          [input.publishedAt, row.job_id]
+        );
+      }
+      input.summary.bridged += 1;
+      input.summary.results.push({
+        id: 0,
+        externalId: row.job_id,
+        eventType: 'swarm.job.begun',
+        bridgeStatus: bridge.status
+      });
+    } catch (error) {
+      input.summary.errors.push({
+        message: redactToken(
+          `${row.job_id}: ${error instanceof Error ? error.message : String(error)}`,
+          input.apiToken
+        )
+      });
+    }
+  }
+}
+
+function begunJobFromRow(row: BegunJobRow): SwarmJobBegunPayload {
+  let parsed: Partial<SwarmJobBegunPayload> = {};
+  try {
+    parsed = JSON.parse(row.assignment_json) as Partial<SwarmJobBegunPayload>;
+  } catch {
+    parsed = {};
+  }
+  return {
+    jobId: row.job_id,
+    teamId: row.team_id,
+    taskId: row.task_id,
+    zone: row.zone,
+    title: row.title,
+    kind: row.kind,
+    specialists: parsed.specialists,
+    opportunityEventId: parsed.opportunityEventId ?? row.event_id,
+    externalActionsBlocked: true
+  };
 }
 
 async function markPublished(

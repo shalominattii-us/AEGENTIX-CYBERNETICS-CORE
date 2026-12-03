@@ -3,7 +3,10 @@ import type { IngestDisposition } from '../repository.js';
 import type { OpportunityAssessmentKickoff } from './assess-swarm.js';
 export interface BoundStatement {
     first<T = Record<string, unknown>>(): Promise<T | null>;
-    all?<T = Record<string, unknown>>(): Promise<T[]>;
+    /** Workers D1 returns `{ results: T[] }`; the local sqlite test shim returns `T[]`. */
+    all?<T = Record<string, unknown>>(): Promise<T[] | {
+        results: T[];
+    }>;
     run(): Promise<unknown>;
 }
 export interface IntakeSql {

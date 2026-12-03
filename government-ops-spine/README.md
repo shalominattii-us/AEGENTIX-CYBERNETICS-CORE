@@ -28,8 +28,7 @@ The `gov-opportunity-intake` Worker now also:
 
 - Assesses created/amended notices into Treasury analysis + Infinite Brain task plans
 - Assigns each plan task to a named swarm team by execution zone
-- Persists assessments and job assignments in D1 (`0002_assess_swarm.sql`)
-- Emits `opportunity.assessed` / `swarm.job.begun` outbox events
+- Persists assessments and job assignments in D1 (`0002_assess_swarm.sql`) — not in `intake_outbox` (that table stays intake-envelope-only for spine pull)
 - Exposes `POST /api/opportunities/assess-swarm` (same Bearer `INGEST_TOKEN` as ingest)
 
 ```bash
@@ -40,7 +39,7 @@ npm run assess:swarm:dry-run
 npm run bridge:omniswarm:dry-run
 ```
 
-`npm run ingest:edge` pulls D1 outbox outbound (Cloudflare-first boundary) and now bridges `swarm.job.begun` events to gateway `POST /api/v1/swarm/jobs/accept` when `OMNISWARM_GATEWAY_URL` is set. Live D1 still needs a real `database_id` (placeholder in `edge-intake/wrangler.jsonc` blocks deploy).
+`npm run ingest:edge` pulls D1 intake outbox outbound (Cloudflare-first boundary). Assess/swarm jobs stay in `swarm_job_assignments` (not `intake_outbox`); when `OMNISWARM_GATEWAY_URL` is set, the same pull bridges unbridged `begun` jobs to gateway `POST /api/v1/swarm/jobs/accept` and stamps `bridged_at`. Live D1 still needs a real `database_id` (placeholder in `edge-intake/wrangler.jsonc` blocks deploy).
 
 ## Run locally
 
