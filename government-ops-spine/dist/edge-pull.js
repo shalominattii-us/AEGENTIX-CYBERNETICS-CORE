@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { PostgresOpportunityRepository } from './postgres.js';
 import { GovernmentOpsRuntime } from './runtime.js';
 import { runtimeSink } from './foundry-bridge.js';
+import { bridgeOutboxPayload } from './omniswarm-bridge.js';
 const D1_QUERY = 'https://api.cloudflare.com/client/v4/accounts';
 export async function pullEdgeOutbox(options) {
     const accountId = options.accountId.trim();
@@ -19,24 +20,70 @@ export async function pullEdgeOutbox(options) {
     const limit = options.limit ?? 50;
     const publishedAt = (options.now ?? (() => new Date()))().toISOString();
     const rows = await d1Query(fetchImpl, accountId, databaseId, apiToken, `select id, event_type, aggregate_id, payload_json from intake_outbox where published_at is null order by id limit ?`, [limit]);
-    const summary = { claimed: rows.length, published: 0, results: [], errors: [] };
+    const summary = { claimed: rows.length, published: 0, bridged: 0, ignored: 0, results: [], errors: [] };
+    const omniEnabled = options.omniSwarm?.enabled !== false && Boolean(options.omniSwarm?.gatewayUrl);
     for (const row of rows) {
         try {
-            const envelope = parseEnvelope(row.payload_json);
-            if (!envelope) {
-                summary.errors.push({ id: row.id, message: 'Outbox payload is not an intake envelope' });
+            if (row.event_type.startsWith('opportunity.') && row.event_type !== 'opportunity.assessed') {
+                const envelope = parseEnvelope(row.payload_json);
+                if (!envelope) {
+                    summary.errors.push({ id: row.id, message: 'Outbox payload is not an intake envelope' });
+                    continue;
+                }
+                const receipt = await options.sink.ingest(envelope);
+                await markPublished(fetchImpl, accountId, databaseId, apiToken, publishedAt, row.id);
+                summary.published += 1;
+                summary.results.push({
+                    id: row.id,
+                    externalId: envelope.opportunity?.externalId,
+                    disposition: receipt.result.disposition,
+                    eventType: row.event_type
+                });
                 continue;
             }
-            const receipt = await options.sink.ingest(envelope);
-            await d1Query(fetchImpl, accountId, databaseId, apiToken, `update intake_outbox set published_at = ? where id = ? and published_at is null`, [publishedAt, row.id]);
-            summary.published += 1;
-            summary.results.push({ id: row.id, externalId: envelope.opportunity?.externalId, disposition: receipt.result.disposition });
+            if (row.event_type === 'swarm.job.begun' || row.event_type === 'opportunity.assessed') {
+                if (row.event_type === 'swarm.job.begun' && omniEnabled && options.omniSwarm) {
+                    const bridge = await bridgeOutboxPayload(row.event_type, row.payload_json, {
+                        gatewayUrl: options.omniSwarm.gatewayUrl,
+                        token: options.omniSwarm.token,
+                        dryRun: options.omniSwarm.dryRun,
+                        fetchImpl: options.omniSwarm.fetchImpl ?? fetchImpl
+                    });
+                    if ('eventType' in bridge && bridge.status === 'ignored') {
+                        summary.ignored += 1;
+                    }
+                    else if (bridge.status === 'error' || bridge.status === 'blocked') {
+                        summary.errors.push({ id: row.id, message: bridge.error ?? bridge.status });
+                        continue;
+                    }
+                    else {
+                        summary.bridged += 1;
+                        summary.results.push({
+                            id: row.id,
+                            eventType: row.event_type,
+                            bridgeStatus: bridge.status,
+                            externalId: 'jobId' in bridge ? bridge.jobId : undefined
+                        });
+                    }
+                }
+                else {
+                    summary.ignored += 1;
+                    summary.results.push({ id: row.id, eventType: row.event_type, bridgeStatus: 'ignored' });
+                }
+                await markPublished(fetchImpl, accountId, databaseId, apiToken, publishedAt, row.id);
+                summary.published += 1;
+                continue;
+            }
+            summary.errors.push({ id: row.id, message: `Unsupported outbox event_type: ${row.event_type}` });
         }
         catch (error) {
             summary.errors.push({ id: row.id, message: redactToken(error instanceof Error ? error.message : String(error), apiToken) });
         }
     }
     return summary;
+}
+async function markPublished(fetchImpl, accountId, databaseId, apiToken, publishedAt, id) {
+    await d1Query(fetchImpl, accountId, databaseId, apiToken, `update intake_outbox set published_at = ? where id = ? and published_at is null`, [publishedAt, id]);
 }
 async function d1Query(fetchImpl, accountId, databaseId, apiToken, sql, params) {
     const url = `${D1_QUERY}/${accountId}/d1/database/${databaseId}/query`;
@@ -105,6 +152,10 @@ async function main() {
     const databaseId = process.env.D1_DATABASE_ID ?? '';
     const apiToken = process.env.CLOUDFLARE_API_TOKEN ?? '';
     const databaseUrl = process.env.DATABASE_URL;
+    const gatewayUrl = process.env.OMNISWARM_GATEWAY_URL ?? process.env.GATEWAY_URL ?? 'http://127.0.0.1:8000';
+    const bridgeToken = process.env.OMNISWARM_BRIDGE_TOKEN ?? process.env.AEGENTIX_API_TOKEN ?? '';
+    const bridgeDryRun = (process.env.OMNISWARM_BRIDGE_DRY_RUN ?? '').toLowerCase() === 'true';
+    const bridgeEnabled = (process.env.OMNISWARM_BRIDGE_ENABLED ?? 'true').toLowerCase() !== 'false';
     if (!databaseUrl) {
         console.error(JSON.stringify({ event: 'edge_pull.error', error: 'DATABASE_URL is required' }));
         return 2;
@@ -112,8 +163,26 @@ async function main() {
     const pool = new Pool({ connectionString: databaseUrl });
     try {
         const sink = runtimeSink(new GovernmentOpsRuntime(new PostgresOpportunityRepository(pool)));
-        const summary = await pullEdgeOutbox({ accountId, databaseId, apiToken, sink });
-        console.log(JSON.stringify({ event: 'edge_pull.completed', claimed: summary.claimed, published: summary.published, errors: summary.errors.length }));
+        const summary = await pullEdgeOutbox({
+            accountId,
+            databaseId,
+            apiToken,
+            sink,
+            omniSwarm: bridgeEnabled ? {
+                enabled: true,
+                gatewayUrl,
+                token: bridgeToken || undefined,
+                dryRun: bridgeDryRun
+            } : { enabled: false, gatewayUrl }
+        });
+        console.log(JSON.stringify({
+            event: 'edge_pull.completed',
+            claimed: summary.claimed,
+            published: summary.published,
+            bridged: summary.bridged,
+            ignored: summary.ignored,
+            errors: summary.errors.length
+        }));
         return summary.errors.length ? 1 : 0;
     }
     catch (error) {

@@ -12,6 +12,7 @@
     "ingest:foundry:schedule": "node dist/foundry-ingest-worker.js",
     "ingest:edge": "node dist/edge-pull.js",
     "assess:swarm:dry-run": "npm run build && node scripts/assess-swarm-dry-run.mjs",
+    "bridge:omniswarm:dry-run": "npm run build && node scripts/omniswarm-bridge-dry-run.mjs",
     "deploy": "docker compose up -d --build",
     "deploy:status": "docker compose ps"
   },

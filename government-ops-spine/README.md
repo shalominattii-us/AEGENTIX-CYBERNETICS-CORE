@@ -35,9 +35,12 @@ The `gov-opportunity-intake` Worker now also:
 ```bash
 # Fixture dry-run — no Cloudflare account, D1, or secrets required
 npm run assess:swarm:dry-run
+
+# Bridge begun jobs into OmniSwarm accept contract (dry-run by default)
+npm run bridge:omniswarm:dry-run
 ```
 
-Live D1 still needs a real `database_id` (placeholder in `edge-intake/wrangler.jsonc` blocks deploy). Until then, use the dry-run path or `wrangler d1 migrations apply … --local` + `wrangler dev`.
+`npm run ingest:edge` pulls D1 outbox outbound (Cloudflare-first boundary) and now bridges `swarm.job.begun` events to gateway `POST /api/v1/swarm/jobs/accept` when `OMNISWARM_GATEWAY_URL` is set. Live D1 still needs a real `database_id` (placeholder in `edge-intake/wrangler.jsonc` blocks deploy).
 
 ## Run locally
 
