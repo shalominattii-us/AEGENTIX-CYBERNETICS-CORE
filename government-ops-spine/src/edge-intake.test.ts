@@ -218,6 +218,31 @@ test('inline assess-swarm opportunities are stored before assessment FK writes',
   assert.ok(countOf(raw, 'swarm_job_assignments') >= 1);
 });
 
+test('inline assess-swarm reuses stored notices instead of amending them', async () => {
+  const { sql, raw } = database();
+  const bindings = env(sql);
+  const stored = publicOpportunity('NOTICE-KEEP', '2026-12-01T00:00:00Z');
+  insertOpportunity(raw, stored, '2026-12-01T00:00:00Z');
+  const beforeJson = (raw.prepare('select opportunity_json from opportunity_records where event_id = ?').get(stored.eventId) as { opportunity_json: string }).opportunity_json;
+  const beforeOutbox = countOf(raw, 'intake_outbox');
+
+  const mismatched = {
+    ...stored,
+    eventId: 'sam:NOTICE-KEEP-WRONG-ID',
+    title: 'Clobber attempt title',
+    summary: 'Different summary that would change the canonical hash.'
+  };
+  const summary = await handleAssessSwarm(bindings, { opportunities: [mismatched] });
+  assert.equal(summary.assessed, 1);
+  assert.equal(summary.results[0]?.eventId, stored.eventId);
+  assert.equal(summary.results[0]?.externalId, stored.externalId);
+
+  const afterJson = (raw.prepare('select opportunity_json from opportunity_records where event_id = ?').get(stored.eventId) as { opportunity_json: string }).opportunity_json;
+  assert.equal(afterJson, beforeJson);
+  assert.equal(countOf(raw, 'opportunity_records'), 1);
+  assert.equal(countOf(raw, 'intake_outbox'), beforeOutbox);
+});
+
 test('ingest retries assessment when prior assess failed on an unchanged notice', async () => {
   const { sql, raw } = database();
   const payload = JSON.stringify([{

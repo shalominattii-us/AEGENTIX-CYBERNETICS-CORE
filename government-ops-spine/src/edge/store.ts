@@ -180,6 +180,17 @@ export async function loadOpportunityByEventId(db: IntakeSql, eventId: string): 
   return row ? JSON.parse(row.opportunity_json) as PublicOpportunity : null;
 }
 
+export async function loadOpportunityByExternalId(
+  db: IntakeSql,
+  input: { externalId: string; provenance?: Array<{ system?: string }> }
+): Promise<PublicOpportunity | null> {
+  const sourceSystem = input.provenance?.[0]?.system ?? 'unknown';
+  const row = await db.prepare(
+    `select opportunity_json from opportunity_records where source_system = ? and external_id = ?`
+  ).bind(sourceSystem, input.externalId).first<{ opportunity_json: string }>();
+  return row ? JSON.parse(row.opportunity_json) as PublicOpportunity : null;
+}
+
 function inferStatus(opportunity: PublicOpportunity): 'active' | 'cancelled' | 'awarded' | 'closed' {
   const text = `${opportunity.title} ${opportunity.summary}`.toLowerCase();
   if (text.includes('cancelled') || text.includes('canceled')) return 'cancelled';

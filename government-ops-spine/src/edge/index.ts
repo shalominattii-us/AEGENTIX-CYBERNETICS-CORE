@@ -8,6 +8,7 @@ import {
   hasOpportunityAssessment,
   loadActiveOpportunities,
   loadOpportunityByEventId,
+  loadOpportunityByExternalId,
   persistAssessment,
   persistOpportunity,
   type IntakeSql,
@@ -157,17 +158,28 @@ async function resolveAssessTargets(env: IntakeBindings, body: unknown): Promise
   return loadActiveOpportunities(env.DB, limit);
 }
 
-/** Persist inline assess targets first so assessment FKs to opportunity_records succeed. */
+/**
+ * Ensure inline assess targets exist in opportunity_records (FK for assessments).
+ * Reuse the stored row when present — never amend via assess-swarm (that would
+ * clobber opportunity_json / outbox when the caller eventId or payload differs).
+ */
 async function ensureStoredOpportunities(env: IntakeBindings, opportunities: PublicOpportunity[]): Promise<PublicOpportunity[]> {
   const receivedAt = new Date().toISOString();
   const stored: PublicOpportunity[] = [];
   for (const opportunity of opportunities) {
+    const existing = await loadOpportunityByEventId(env.DB, opportunity.eventId)
+      ?? await loadOpportunityByExternalId(env.DB, opportunity);
+    if (existing) {
+      stored.push(existing);
+      continue;
+    }
     const receipt = await persistOpportunity(env.DB, {
       sourceRunId: 'assess-swarm-inline',
       receivedAt,
       opportunity
     });
-    stored.push({ ...opportunity, eventId: receipt.eventId });
+    const loaded = await loadOpportunityByEventId(env.DB, receipt.eventId);
+    stored.push(loaded ?? { ...opportunity, eventId: receipt.eventId });
   }
   return stored;
 }
