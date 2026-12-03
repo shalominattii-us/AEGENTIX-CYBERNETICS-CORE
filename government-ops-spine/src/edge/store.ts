@@ -143,14 +143,28 @@ export async function persistAssessment(db: IntakeSql, kickoff: OpportunityAsses
 }
 
 export async function loadActiveOpportunities(db: IntakeSql, limit = 50): Promise<PublicOpportunity[]> {
+  // Prefer active notices that still lack an assessment so repeated assess-swarm
+  // calls advance through the backlog instead of reprocessing the newest head.
   const binder = db.prepare(
-    `select opportunity_json from opportunity_records where status = 'active' order by last_seen_at desc limit ?`
+    `select opportunity_json
+       from opportunity_records
+      where status = 'active'
+        and event_id not in (select event_id from opportunity_assessments)
+      order by last_seen_at desc
+      limit ?`
   ).bind(limit);
   if (typeof binder.all !== 'function') {
     throw new Error('D1 binding must expose all() to list active opportunities for assess/swarm');
   }
   const rows = normalizeD1Rows(await binder.all<{ opportunity_json: string }>());
   return rows.map((row) => JSON.parse(row.opportunity_json) as PublicOpportunity);
+}
+
+export async function hasOpportunityAssessment(db: IntakeSql, eventId: string): Promise<boolean> {
+  const row = await db.prepare(
+    `select 1 as present from opportunity_assessments where event_id = ? limit 1`
+  ).bind(eventId).first<{ present: number }>();
+  return Boolean(row);
 }
 
 function normalizeD1Rows<T>(value: T[] | { results: T[] } | null | undefined): T[] {

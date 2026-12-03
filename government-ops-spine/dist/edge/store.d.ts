@@ -29,4 +29,5 @@ export declare function persistOpportunity(db: IntakeSql, input: {
 }): Promise<PersistReceipt>;
 export declare function persistAssessment(db: IntakeSql, kickoff: OpportunityAssessmentKickoff): Promise<void>;
 export declare function loadActiveOpportunities(db: IntakeSql, limit?: number): Promise<PublicOpportunity[]>;
+export declare function hasOpportunityAssessment(db: IntakeSql, eventId: string): Promise<boolean>;
 export declare function loadOpportunityByEventId(db: IntakeSql, eventId: string): Promise<PublicOpportunity | null>;

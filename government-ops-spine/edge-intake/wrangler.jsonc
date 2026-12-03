@@ -27,7 +27,7 @@
     {
       "binding": "DB",
       "database_name": "opportunity-intake",
-      "database_id": "00000000-0000-4000-8000-000000000001",
+      "database_id": "d9ad1a45-f567-4b4a-a08c-d808232e3133",
       "migrations_dir": "migrations"
     }
   ],

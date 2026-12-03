@@ -185,6 +185,65 @@ test('loadActiveOpportunities accepts Workers D1 all() result shape', async () =
   assert.equal(loaded[0]?.externalId, 'NOTICE-D1-SHAPE');
 });
 
+test('assess-swarm backlog advances past already-assessed notices', async () => {
+  const { sql, raw } = database();
+  const bindings = env(sql);
+  const older = publicOpportunity('NOTICE-OLD', '2026-12-01T00:00:00Z');
+  const newer = publicOpportunity('NOTICE-NEW', '2026-12-02T00:00:00Z');
+  insertOpportunity(raw, older, '2026-12-01T00:00:00Z');
+  insertOpportunity(raw, newer, '2026-12-02T00:00:00Z');
+
+  const first = await handleAssessSwarm(bindings, { limit: 1 });
+  assert.equal(first.assessed, 1);
+  assert.equal(first.results[0]?.externalId, 'NOTICE-NEW');
+
+  const second = await handleAssessSwarm(bindings, { limit: 1 });
+  assert.equal(second.assessed, 1);
+  assert.equal(second.results[0]?.externalId, 'NOTICE-OLD');
+
+  const third = await handleAssessSwarm(bindings, { limit: 1 });
+  assert.equal(third.assessed, 0);
+  assert.equal(countOf(raw, 'opportunity_assessments'), 2);
+});
+
+test('inline assess-swarm opportunities are stored before assessment FK writes', async () => {
+  const { sql, raw } = database();
+  const bindings = env(sql);
+  const opportunity = publicOpportunity('NOTICE-INLINE', '2026-12-03T00:00:00Z');
+  const summary = await handleAssessSwarm(bindings, { opportunities: [opportunity] });
+  assert.equal(summary.assessed, 1);
+  assert.equal(summary.errors.length, 0);
+  assert.equal(countOf(raw, 'opportunity_records'), 1);
+  assert.equal(countOf(raw, 'opportunity_assessments'), 1);
+  assert.ok(countOf(raw, 'swarm_job_assignments') >= 1);
+});
+
+test('ingest retries assessment when prior assess failed on an unchanged notice', async () => {
+  const { sql, raw } = database();
+  const payload = JSON.stringify([{
+    ...foundryRecord,
+    external_id: 'NOTICE-RETRY-ASSESS',
+    title: 'Retry assessment solicitation',
+    source_url: 'https://sam.gov/opp/NOTICE-RETRY-ASSESS/view',
+    description: 'The system shall provide cybersecurity agent API automation. Vendors must demonstrate NIST compliance. The prototype must be validated against an authority-approved test plan.'
+  }]);
+
+  const storedOnly = await handleIntakeRequest(authorized(payload), env(sql, { ASSESS_SWARM_ON_INGEST: 'false' }));
+  assert.equal(storedOnly.status, 200);
+  assert.equal(countOf(raw, 'opportunity_records'), 1);
+  assert.equal(countOf(raw, 'opportunity_assessments'), 0);
+
+  const retried = await handleIntakeRequest(authorized(payload), env(sql, { ASSESS_SWARM_ON_INGEST: 'true' }));
+  assert.equal(retried.status, 200);
+  const body = await retried.json() as {
+    results: Array<{ disposition: string }>;
+    assessments: unknown[];
+  };
+  assert.equal(body.results[0]?.disposition, 'unchanged');
+  assert.equal(body.assessments.length, 1);
+  assert.equal(countOf(raw, 'opportunity_assessments'), 1);
+});
+
 test('edge pull marks non-intake outbox rows published so they cannot stall handoff', async () => {
   const cloudToken = 'cloudflare-api-token-test';
   const published: number[] = [];
@@ -539,4 +598,41 @@ function authorized(body: string): Request {
 function countOf(raw: DatabaseSync, table: string): number {
   const row = raw.prepare(`select count(*) as count from ${table}`).get() as { count: number } | undefined;
   return Number(row?.count ?? 0);
+}
+
+function publicOpportunity(externalId: string, retrievedAt: string): PublicOpportunity {
+  return {
+    schemaVersion: '1.0.0',
+    eventId: `sam:${externalId}`,
+    externalId,
+    title: `${externalId} solicitation`,
+    issuer: 'Public Authority',
+    jurisdiction: 'United States',
+    opportunityType: 'RFP',
+    eligibility: [],
+    requiredRegistrations: ['SAM.gov'],
+    summary: 'The system shall provide cybersecurity agent API automation with NIST compliance and an authority-approved test plan.',
+    provenance: [{
+      system: 'SAM.gov',
+      authority: 'official',
+      url: `https://sam.gov/opp/${externalId}/view`,
+      retrievedAt
+    }]
+  };
+}
+
+function insertOpportunity(raw: DatabaseSync, opportunity: PublicOpportunity, lastSeenAt: string): void {
+  raw.prepare(
+    `insert into opportunity_records (
+       event_id, external_id, source_system, canonical_hash, revision, status, opportunity_json, first_seen_at, last_seen_at
+     ) values (?, ?, ?, ?, 1, 'active', ?, ?, ?)`
+  ).run(
+    opportunity.eventId,
+    opportunity.externalId,
+    'SAM.gov',
+    `hash-${opportunity.externalId}`,
+    JSON.stringify(opportunity),
+    lastSeenAt,
+    lastSeenAt
+  );
 }
