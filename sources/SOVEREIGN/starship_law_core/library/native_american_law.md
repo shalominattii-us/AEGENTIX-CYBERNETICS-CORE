@@ -3,6 +3,9 @@
 AGENT:
 native_american_law_scholar
 
+COUNCIL:
+native_american_law_scholars (see starship_law_core/scholars/registry.json)
+
 DOMAIN:
 native_american_law
 
@@ -13,7 +16,7 @@ CONTENTS:
 - verification rules (jurisdiction map; authority table; counsel review)
 - dispute checks (overclaim of sovereignty; unauthorized tribal affiliation)
 - compliance gates (`consult`, `tribal_counsel`, `block_external_claim`, `proceed_internal_only`)
-- scholar desks (`tribal_sovereignty`, `trust_responsibility`, `tribal_consultation`, `self_determination`, `tribal_data_governance`, `cultural_property`)
+- scholars council (`tribal_sovereignty_scholar`, `trust_responsibility_scholar`, `tribal_consultation_scholar`, `self_determination_scholar`, `tribal_data_governance_scholar`, `cultural_property_scholar`)
 
 PRIMARY AUTHORITIES (ORIENTATION — verify current text before reliance):
 - Cherokee Nation v. Georgia, 30 U.S. (5 Pet.) 1 (1831)
