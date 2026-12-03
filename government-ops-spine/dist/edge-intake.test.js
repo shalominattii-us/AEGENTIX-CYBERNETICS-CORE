@@ -6,9 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { hashOpportunity } from './intake.js';
 import { assertExternalActionAuthorized } from './pipeline.js';
-import { handleIntakeRequest, handleScheduledIntake } from './edge/index.js';
+import { handleAssessSwarm, handleIntakeRequest, handleScheduledIntake } from './edge/index.js';
 import { pullEdgeOutbox } from './edge-pull.js';
-const migration = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../edge-intake/migrations/0001_intake.sql'), 'utf8');
+const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../edge-intake/migrations');
+const migration = [
+    readFileSync(path.join(migrationsDir, '0001_intake.sql'), 'utf8'),
+    readFileSync(path.join(migrationsDir, '0002_assess_swarm.sql'), 'utf8')
+].join('\n');
 const token = 'ingest-token-for-tests';
 const apiKey = 'unit-test-sam-key';
 function database() {
@@ -23,6 +27,9 @@ function database() {
                         async first() {
                             const row = raw.prepare(query).get(...values);
                             return row ?? null;
+                        },
+                        async all() {
+                            return raw.prepare(query).all(...values);
                         },
                         async run() {
                             raw.prepare(query).run(...values);
@@ -48,7 +55,15 @@ function database() {
     return { sql, raw };
 }
 function env(sql, extra = {}) {
-    return { DB: sql, INGEST_TOKEN: token, FOUNDRY_INGEST_NAICS: '541512,541715', FOUNDRY_INGEST_DISPOSITIONS: 'HUMAN_REVIEW', ...extra };
+    return {
+        DB: sql,
+        INGEST_TOKEN: token,
+        FOUNDRY_INGEST_NAICS: '541512,541715',
+        FOUNDRY_INGEST_DISPOSITIONS: 'HUMAN_REVIEW',
+        // Keep classic intake assertions stable; assess/swarm covered in dedicated tests.
+        ASSESS_SWARM_ON_INGEST: 'false',
+        ...extra
+    };
 }
 const foundryRecord = {
     external_id: 'NOTICE-EDGE-541512',
@@ -87,11 +102,36 @@ test('health is public and every other read is closed', async () => {
     const healthBody = await health.json();
     assert.equal(healthBody.ok, true);
     assert.equal(healthBody.service, 'opportunity-intake');
+    assert.equal(healthBody.assessSwarm, true);
     assert.equal(JSON.stringify(healthBody).includes('NOTICE-EDGE'), false);
     for (const pathName of ['/api/opportunities', '/api/opportunities/sam:NOTICE-EDGE-541512/state', '/admin', '/']) {
         const response = await handleIntakeRequest(new Request(`https://intake.example${pathName}`), bindings);
         assert.equal(response.status, 404, pathName);
     }
+});
+test('assess-swarm requires bearer auth and begins swarm jobs for active opportunities', async () => {
+    const { sql, raw } = database();
+    const bindings = env(sql, { ASSESS_SWARM_ON_INGEST: 'true' });
+    const denied = await handleIntakeRequest(new Request('https://intake.example/api/opportunities/assess-swarm', {
+        method: 'POST',
+        body: '{}'
+    }), bindings);
+    assert.equal(denied.status, 401);
+    const ingest = await handleIntakeRequest(authorized(JSON.stringify([{
+            ...foundryRecord,
+            description: 'The system shall provide cybersecurity agent API automation. Vendors must demonstrate NIST compliance. The prototype must be validated against an authority-approved test plan.'
+        }])), bindings);
+    assert.equal(ingest.status, 200);
+    const ingested = await ingest.json();
+    assert.equal(ingested.assessments.length, 1);
+    assert.ok((ingested.assessments[0]?.begunCount ?? 0) >= 5);
+    assert.equal(ingested.assessments[0]?.blockedCount, 0);
+    assert.ok(countOf(raw, 'opportunity_assessments') >= 1);
+    assert.ok(countOf(raw, 'swarm_job_assignments') >= 5);
+    assert.ok(countOf(raw, 'intake_outbox') > 1);
+    const reassess = await handleAssessSwarm(bindings, { eventIds: ['sam:NOTICE-EDGE-541512'] });
+    assert.equal(reassess.assessed, 1);
+    assert.ok(reassess.begunJobs >= 5);
 });
 test('ingest requires the bearer token, maps SAM.gov as official, and dedupes by notice id', async () => {
     const { sql, raw } = database();
