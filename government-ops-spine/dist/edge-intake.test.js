@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { hashOpportunity } from './intake.js';
 import { assertExternalActionAuthorized } from './pipeline.js';
 import { handleAssessSwarm, handleIntakeRequest, handleScheduledIntake } from './edge/index.js';
+import { loadActiveOpportunities } from './edge/store.js';
 import { pullEdgeOutbox } from './edge-pull.js';
 const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../edge-intake/migrations');
 const migration = [
@@ -128,10 +129,85 @@ test('assess-swarm requires bearer auth and begins swarm jobs for active opportu
     assert.equal(ingested.assessments[0]?.blockedCount, 0);
     assert.ok(countOf(raw, 'opportunity_assessments') >= 1);
     assert.ok(countOf(raw, 'swarm_job_assignments') >= 5);
-    assert.ok(countOf(raw, 'intake_outbox') > 1);
+    // Assess/swarm must not pollute intake_outbox (spine pull expects envelopes only).
+    assert.equal(countOf(raw, 'intake_outbox'), 1);
+    const beforeReassessJobs = countOf(raw, 'swarm_job_assignments');
     const reassess = await handleAssessSwarm(bindings, { eventIds: ['sam:NOTICE-EDGE-541512'] });
     assert.equal(reassess.assessed, 1);
     assert.ok(reassess.begunJobs >= 5);
+    assert.equal(countOf(raw, 'swarm_job_assignments'), beforeReassessJobs);
+    assert.equal(countOf(raw, 'intake_outbox'), 1);
+});
+test('loadActiveOpportunities accepts Workers D1 all() result shape', async () => {
+    const opportunity = {
+        schemaVersion: '1.0.0',
+        eventId: 'sam:NOTICE-D1-SHAPE',
+        externalId: 'NOTICE-D1-SHAPE',
+        title: 'D1 shape fixture',
+        issuer: 'Public Authority',
+        jurisdiction: 'United States',
+        opportunityType: 'RFP',
+        eligibility: [],
+        requiredRegistrations: ['SAM.gov'],
+        summary: 'The system shall accept D1 result shapes.',
+        provenance: [{ system: 'SAM.gov', authority: 'official', url: 'https://sam.gov/opp/NOTICE-D1-SHAPE/view', retrievedAt: '2026-12-03T04:00:00Z' }]
+    };
+    const sql = {
+        prepare() {
+            return {
+                bind() {
+                    return {
+                        async first() { return null; },
+                        async all() {
+                            return { results: [{ opportunity_json: JSON.stringify(opportunity) }] };
+                        },
+                        async run() { return { success: true }; }
+                    };
+                }
+            };
+        },
+        async batch() { return; }
+    };
+    const loaded = await loadActiveOpportunities(sql, 10);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0]?.externalId, 'NOTICE-D1-SHAPE');
+});
+test('edge pull marks non-intake outbox rows published so they cannot stall handoff', async () => {
+    const cloudToken = 'cloudflare-api-token-test';
+    const published = [];
+    const fetchImpl = async (_input, init) => {
+        const body = JSON.parse(String(init?.body));
+        if (body.sql.startsWith('select')) {
+            return Response.json({
+                success: true,
+                result: [{
+                        success: true,
+                        results: [{
+                                id: 9,
+                                event_type: 'swarm.job.begun',
+                                aggregate_id: 'sam:NOTICE-EDGE-541512',
+                                payload_json: JSON.stringify({ jobId: 'JOB-1', teamId: 'swarm-ai' })
+                            }]
+                    }]
+            });
+        }
+        published.push(Number(body.params?.[1]));
+        return Response.json({ success: true, result: [{ success: true, results: [] }] });
+    };
+    const summary = await pullEdgeOutbox({
+        accountId: 'a'.repeat(32),
+        databaseId: '00000000-0000-4000-8000-000000000001',
+        apiToken: cloudToken,
+        fetchImpl,
+        sink: {
+            async ingest() {
+                throw new Error('non-intake rows must not be ingested');
+            }
+        }
+    });
+    assert.equal(summary.published, 0);
+    assert.deepEqual(published, [9]);
+    assert.match(summary.errors[0]?.message ?? '', /Skipped non-intake/);
 });
 test('ingest requires the bearer token, maps SAM.gov as official, and dedupes by notice id', async () => {
     const { sql, raw } = database();

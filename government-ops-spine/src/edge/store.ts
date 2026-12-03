@@ -5,7 +5,8 @@ import type { OpportunityAssessmentKickoff } from './assess-swarm.js';
 
 export interface BoundStatement {
   first<T = Record<string, unknown>>(): Promise<T | null>;
-  all?<T = Record<string, unknown>>(): Promise<T[]>;
+  /** Workers D1 returns `{ results: T[] }`; the local sqlite test shim returns `T[]`. */
+  all?<T = Record<string, unknown>>(): Promise<T[] | { results: T[] }>;
   run(): Promise<unknown>;
 }
 
@@ -72,6 +73,9 @@ export async function persistOpportunity(db: IntakeSql, input: { sourceRunId: st
 }
 
 export async function persistAssessment(db: IntakeSql, kickoff: OpportunityAssessmentKickoff): Promise<void> {
+  // Assessments and swarm jobs live in dedicated tables only.
+  // Do not write them into intake_outbox: pullEdgeOutbox expects intake envelopes and
+  // unpublished non-envelope rows would starve opportunity.created/amended handoff.
   const statements: BoundStatement[] = [
     db.prepare(
       `insert into opportunity_assessments (
@@ -98,22 +102,6 @@ export async function persistAssessment(db: IntakeSql, kickoff: OpportunityAsses
       kickoff.blockedCount,
       JSON.stringify(kickoff),
       kickoff.assessedAt
-    ),
-    db.prepare(
-      `insert into intake_outbox (event_type, aggregate_id, payload_json, occurred_at) values (?, ?, ?, ?)`
-    ).bind(
-      'opportunity.assessed',
-      kickoff.eventId,
-      JSON.stringify({
-        assessmentId: kickoff.assessmentId,
-        begunCount: kickoff.begunCount,
-        queuedCount: kickoff.queuedCount,
-        blockedCount: kickoff.blockedCount,
-        reviewRequired: kickoff.reviewRequired,
-        planId: kickoff.plan.planId,
-        teams: kickoff.teams.map((team) => team.teamId)
-      }),
-      kickoff.assessedAt
     )
   ];
 
@@ -125,7 +113,7 @@ export async function persistAssessment(db: IntakeSql, kickoff: OpportunityAsses
          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(job_id) do update set
            status = excluded.status,
-           begun_at = excluded.begun_at,
+           begun_at = coalesce(swarm_job_assignments.begun_at, excluded.begun_at),
            assignment_json = excluded.assignment_json`
       ).bind(
         assignment.jobId,
@@ -141,25 +129,6 @@ export async function persistAssessment(db: IntakeSql, kickoff: OpportunityAsses
         JSON.stringify(assignment)
       )
     );
-    if (assignment.status === 'begun') {
-      statements.push(
-        db.prepare(
-          `insert into intake_outbox (event_type, aggregate_id, payload_json, occurred_at) values (?, ?, ?, ?)`
-        ).bind(
-          'swarm.job.begun',
-          kickoff.eventId,
-          JSON.stringify({
-            jobId: assignment.jobId,
-            teamId: assignment.teamId,
-            taskId: assignment.taskId,
-            zone: assignment.zone,
-            title: assignment.title,
-            externalActionsBlocked: true
-          }),
-          kickoff.assessedAt
-        )
-      );
-    }
   }
 
   await db.batch(statements);
@@ -172,8 +141,14 @@ export async function loadActiveOpportunities(db: IntakeSql, limit = 50): Promis
   if (typeof binder.all !== 'function') {
     throw new Error('D1 binding must expose all() to list active opportunities for assess/swarm');
   }
-  const rows = await binder.all<{ opportunity_json: string }>();
+  const rows = normalizeD1Rows(await binder.all<{ opportunity_json: string }>());
   return rows.map((row) => JSON.parse(row.opportunity_json) as PublicOpportunity);
+}
+
+function normalizeD1Rows<T>(value: T[] | { results: T[] } | null | undefined): T[] {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === 'object' && Array.isArray(value.results)) return value.results;
+  return [];
 }
 
 export async function loadOpportunityByEventId(db: IntakeSql, eventId: string): Promise<PublicOpportunity | null> {

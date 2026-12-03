@@ -51,7 +51,12 @@ export async function pullEdgeOutbox(options: EdgePullOptions): Promise<EdgePull
     try {
       const envelope = parseEnvelope(row.payload_json);
       if (!envelope) {
-        summary.errors.push({ id: row.id, message: 'Outbox payload is not an intake envelope' });
+        // Mark non-intake rows published so they cannot stall opportunity handoff.
+        await d1Query(fetchImpl, accountId, databaseId, apiToken,
+          `update intake_outbox set published_at = ? where id = ? and published_at is null`,
+          [publishedAt, row.id]
+        );
+        summary.errors.push({ id: row.id, message: `Skipped non-intake outbox event ${row.event_type}` });
         continue;
       }
       const receipt = await options.sink.ingest(envelope);

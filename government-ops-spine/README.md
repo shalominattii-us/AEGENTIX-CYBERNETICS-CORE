@@ -28,8 +28,7 @@ The `gov-opportunity-intake` Worker now also:
 
 - Assesses created/amended notices into Treasury analysis + Infinite Brain task plans
 - Assigns each plan task to a named swarm team by execution zone
-- Persists assessments and job assignments in D1 (`0002_assess_swarm.sql`)
-- Emits `opportunity.assessed` / `swarm.job.begun` outbox events
+- Persists assessments and job assignments in D1 (`0002_assess_swarm.sql`) — not in `intake_outbox` (that table stays intake-envelope-only for spine pull)
 - Exposes `POST /api/opportunities/assess-swarm` (same Bearer `INGEST_TOKEN` as ingest)
 
 ```bash
