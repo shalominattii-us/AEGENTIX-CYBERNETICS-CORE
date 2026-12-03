@@ -159,7 +159,7 @@ cd government-ops-spine
 npm run assess:swarm:dry-run
 ```
 
-Foundry, or any webhook, posts a run directory's JSON (a canonical record, an array, or `latest-report.json`) to `POST /api/opportunities/ingest` with `Authorization: Bearer <INGEST_TOKEN>`. Optional header `x-source-run-id` labels the batch. `npm run deploy` refuses to run while `database_id` is still the placeholder `00000000-0000-4000-8000-000000000001`. A posted SAM.gov `opportunitiesData` dump is not a live API pull: without a Foundry intelligence label it is skipped by the `HUMAN_REVIEW` filter. The cron pull is the path that ingests official API notices without that label.
+Foundry, or any webhook, posts a run directory's JSON (a canonical record, an array, or `latest-report.json`) to `POST /api/opportunities/ingest` with `Authorization: Bearer <INGEST_TOKEN>`. Optional header `x-source-run-id` labels the batch. `npm run deploy` refuses to run while `database_id` is still the placeholder `00000000-0000-4000-8000-000000000001`. As of the 2026-12-02 cutover, `wrangler.jsonc` points at live D1 `opportunity-intake` id `d9ad1a45-f567-4b4a-a08c-d808232e3133` (migrations `0001`+`0002` applied remote). Deploy URL: `https://gov-opportunity-intake.aegentix.workers.dev` (Cloudflare Access fronts the hostname). A posted SAM.gov `opportunitiesData` dump is not a live API pull: without a Foundry intelligence label it is skipped by the `HUMAN_REVIEW` filter. The cron pull is the path that ingests official API notices without that label.
 
 ### Hand off to the Node spine
 
