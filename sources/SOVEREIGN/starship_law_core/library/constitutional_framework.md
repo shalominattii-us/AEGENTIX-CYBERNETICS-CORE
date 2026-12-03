@@ -14,6 +14,7 @@ CONTENTS:
 - verification rules
 - dispute checks
 - compliance gates
+- cross_reference: native_american_law (tribal sovereignty is distinct from platform constitutional metaphors; see native_american_law_scholar)
 
 STATUS:
 DRAFT

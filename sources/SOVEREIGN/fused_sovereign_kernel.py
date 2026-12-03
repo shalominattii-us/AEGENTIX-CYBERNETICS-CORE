@@ -213,6 +213,14 @@ brief_matrix = {
     "brief_reverse_foia_shield.md": reverse_brief
 }
 
+# Native American law scholar briefs are file-backed (not force-regenerated here).
+scholar_brief_files = [
+    "brief_tribal_sovereignty_trust.md",
+    "brief_eo_13175_tribal_consultation.md",
+    "brief_isdeaa_self_determination.md",
+    "brief_tribal_data_sovereignty.md",
+]
+
 print("🪐 SOV.AE Fused Monolithic Kernel Booting (Full-Text Production Array Loaded)...")
 
 for filename, payload in brief_matrix.items():
@@ -220,6 +228,13 @@ for filename, payload in brief_matrix.items():
     with open(path, "w") as f:
         f.write(payload)
     print(f"✅ [Brief Volume] FULL INDUSTRIAL SUITE GENERATED: {path} ({len(payload)} bytes)")
+
+for filename in scholar_brief_files:
+    path = f"{BRIEF_VOLUME_DIR}/{filename}"
+    if os.path.isfile(path):
+        print(f"✅ [Scholar Brief] Native American law suite present: {path} ({os.path.getsize(path)} bytes)")
+    else:
+        print(f"⚠️ [Scholar Brief] MISSING: {path}")
 
 print("\n📦 [Sync] Consolidating legal volumes for upstream repository push...")
 os.system(f"git add content/ fused_sovereign_kernel.py >/dev/null 2>&1")
