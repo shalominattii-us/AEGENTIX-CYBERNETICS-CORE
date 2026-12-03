@@ -31,3 +31,9 @@ export declare function persistAssessment(db: IntakeSql, kickoff: OpportunityAss
 export declare function loadActiveOpportunities(db: IntakeSql, limit?: number): Promise<PublicOpportunity[]>;
 export declare function hasOpportunityAssessment(db: IntakeSql, eventId: string): Promise<boolean>;
 export declare function loadOpportunityByEventId(db: IntakeSql, eventId: string): Promise<PublicOpportunity | null>;
+export declare function loadOpportunityByExternalId(db: IntakeSql, input: {
+    externalId: string;
+    provenance?: Array<{
+        system?: string;
+    }>;
+}): Promise<PublicOpportunity | null>;

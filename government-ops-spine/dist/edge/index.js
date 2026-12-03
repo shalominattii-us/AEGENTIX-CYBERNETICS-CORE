@@ -3,7 +3,7 @@ import { formatSamDate, redactSecrets, searchSamGov } from '../sam-gov.js';
 import { assessAndAssignSwarm } from './assess-swarm.js';
 import { ingestAuthorized } from './auth.js';
 import { SAM_PUBLIC_OPPORTUNITIES_CSV, pullSamPublicExtract } from './public-extract.js';
-import { hasOpportunityAssessment, loadActiveOpportunities, loadOpportunityByEventId, persistAssessment, persistOpportunity } from './store.js';
+import { hasOpportunityAssessment, loadActiveOpportunities, loadOpportunityByEventId, loadOpportunityByExternalId, persistAssessment, persistOpportunity } from './store.js';
 const MAX_BODY_BYTES = 1_048_576;
 export default {
     fetch(request, env) {
@@ -122,17 +122,28 @@ async function resolveAssessTargets(env, body) {
     const limit = typeof payload.limit === 'number' && payload.limit > 0 ? Math.min(Math.trunc(payload.limit), 100) : 50;
     return loadActiveOpportunities(env.DB, limit);
 }
-/** Persist inline assess targets first so assessment FKs to opportunity_records succeed. */
+/**
+ * Ensure inline assess targets exist in opportunity_records (FK for assessments).
+ * Reuse the stored row when present — never amend via assess-swarm (that would
+ * clobber opportunity_json / outbox when the caller eventId or payload differs).
+ */
 async function ensureStoredOpportunities(env, opportunities) {
     const receivedAt = new Date().toISOString();
     const stored = [];
     for (const opportunity of opportunities) {
+        const existing = await loadOpportunityByEventId(env.DB, opportunity.eventId)
+            ?? await loadOpportunityByExternalId(env.DB, opportunity);
+        if (existing) {
+            stored.push(existing);
+            continue;
+        }
         const receipt = await persistOpportunity(env.DB, {
             sourceRunId: 'assess-swarm-inline',
             receivedAt,
             opportunity
         });
-        stored.push({ ...opportunity, eventId: receipt.eventId });
+        const loaded = await loadOpportunityByEventId(env.DB, receipt.eventId);
+        stored.push(loaded ?? { ...opportunity, eventId: receipt.eventId });
     }
     return stored;
 }

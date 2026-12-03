@@ -98,6 +98,11 @@ export async function loadOpportunityByEventId(db, eventId) {
     const row = await db.prepare(`select opportunity_json from opportunity_records where event_id = ?`).bind(eventId).first();
     return row ? JSON.parse(row.opportunity_json) : null;
 }
+export async function loadOpportunityByExternalId(db, input) {
+    const sourceSystem = input.provenance?.[0]?.system ?? 'unknown';
+    const row = await db.prepare(`select opportunity_json from opportunity_records where source_system = ? and external_id = ?`).bind(sourceSystem, input.externalId).first();
+    return row ? JSON.parse(row.opportunity_json) : null;
+}
 function inferStatus(opportunity) {
     const text = `${opportunity.title} ${opportunity.summary}`.toLowerCase();
     if (text.includes('cancelled') || text.includes('canceled'))
