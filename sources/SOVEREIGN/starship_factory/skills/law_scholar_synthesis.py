@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,22 @@ RISK_GATES = (
     "block_external_claim",
     "proceed_internal_only",
 )
+
+EXTERNAL_ACTION_TOKENS = (
+    "external",
+    "publish",
+    "submit",
+    "file",
+    "mou",
+    "bid",
+    "public",
+    "claim",
+)
+
+LEAD_ROUTER_NAMES = {
+    "native_american_law_scholar",
+    "native_american_law_scholars_council",
+}
 
 DISCLAIMER = (
     "Internal research aid only. Not legal advice, not tribal counsel, "
@@ -49,17 +66,7 @@ def recommended_gates(query: str, desk: str) -> list[str]:
     q = query.lower()
     selected = {"proceed_internal_only"}
     if any(
-        token in q
-        for token in (
-            "external",
-            "publish",
-            "submit",
-            "file",
-            "mou",
-            "bid",
-            "public",
-            "claim",
-        )
+        re.search(rf"\b{re.escape(token)}\b", q) for token in EXTERNAL_ACTION_TOKENS
     ):
         selected.update({"block_external_claim", "tribal_counsel"})
     if desk in {"tribal_consultation", "cultural_property", "trust_responsibility"}:
@@ -67,6 +74,33 @@ def recommended_gates(query: str, desk: str) -> list[str]:
     if desk == "cultural_property":
         selected.add("tribal_counsel")
     return [gate for gate in RISK_GATES if gate in selected]
+
+
+def resolve_route_request(
+    payload: dict[str, Any],
+    *,
+    names: set[str],
+    desks: set[str],
+    titles: set[str],
+    default: str | None = None,
+) -> str | None:
+    """Pick scholar/desk only from values that actually match the council.
+
+    Priority is scholar → desk → agent. Non-member values (including the lead
+    router name) are skipped so they do not shadow a valid desk.
+    """
+    for key in ("scholar", "desk", "agent"):
+        raw = payload.get(key)
+        if raw is None:
+            continue
+        value = str(raw).strip()
+        if not value:
+            continue
+        if key == "agent" and value in LEAD_ROUTER_NAMES:
+            continue
+        if value in names or value in desks or value in titles:
+            return value
+    return default
 
 
 def synthesize_briefing(spec: dict[str, Any], query: str) -> dict[str, Any]:

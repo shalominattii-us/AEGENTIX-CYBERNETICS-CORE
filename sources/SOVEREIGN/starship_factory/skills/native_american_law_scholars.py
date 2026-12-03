@@ -170,18 +170,25 @@ class ScholarsCouncil:
 
     def route(self, input: Any) -> dict[str, Any]:
         payload = input if isinstance(input, dict) else {"query": input}
-        requested = str(
-            payload.get("scholar")
-            or payload.get("agent")
-            or payload.get("desk")
-            or ""
-        ).strip()
+        titles = {spec["title"] for spec in SCHOLAR_SPECS}
+        requested = _synth.resolve_route_request(
+            payload,
+            names=set(SCHOLARS),
+            desks=set(DESK_TO_SCHOLAR),
+            titles=titles,
+            default=None,
+        )
 
         scholar_name = None
         if requested in SCHOLARS:
             scholar_name = requested
         elif requested in DESK_TO_SCHOLAR:
             scholar_name = DESK_TO_SCHOLAR[requested]
+        elif requested:
+            for spec in SCHOLAR_SPECS:
+                if requested == spec["title"]:
+                    scholar_name = spec["name"]
+                    break
 
         if scholar_name is None:
             return {

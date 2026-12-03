@@ -71,12 +71,16 @@ class AgentSkill:
                 "disclaimer": DISCLAIMER,
             }
 
-        requested = str(
-            payload.get("scholar")
-            or payload.get("agent")
-            or payload.get("desk")
-            or "tribal_sovereignty"
-        ).strip()
+        names = {str(s.get("name")) for s in scholars if s.get("name")}
+        desks = {str(s.get("desk")) for s in scholars if s.get("desk")}
+        titles = {str(s.get("title")) for s in scholars if s.get("title")}
+        requested = _synth.resolve_route_request(
+            payload,
+            names=names,
+            desks=desks,
+            titles=titles,
+            default="tribal_sovereignty",
+        )
 
         selected = None
         for scholar in scholars:
