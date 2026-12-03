@@ -18,3 +18,5 @@ CONTENTS:
 
 STATUS:
 DRAFT
+NOTE:
+Outline node remains DRAFT until constitutional contents are filled; cross-reference to ACTIVE `native_american_law` is intentional and does not activate this stub.
