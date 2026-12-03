@@ -3,7 +3,7 @@ import { formatSamDate, redactSecrets, searchSamGov } from '../sam-gov.js';
 import { assessAndAssignSwarm } from './assess-swarm.js';
 import { ingestAuthorized } from './auth.js';
 import { SAM_PUBLIC_OPPORTUNITIES_CSV, pullSamPublicExtract } from './public-extract.js';
-import { loadActiveOpportunities, loadOpportunityByEventId, persistAssessment, persistOpportunity } from './store.js';
+import { hasOpportunityAssessment, loadActiveOpportunities, loadOpportunityByEventId, persistAssessment, persistOpportunity } from './store.js';
 const MAX_BODY_BYTES = 1_048_576;
 export default {
     fetch(request, env) {
@@ -99,14 +99,14 @@ export async function handleAssessSwarm(env, body = {}) {
 }
 async function resolveAssessTargets(env, body) {
     if (Array.isArray(body)) {
-        return body.filter(isPublicOpportunity);
+        return ensureStoredOpportunities(env, body.filter(isPublicOpportunity));
     }
     if (!body || typeof body !== 'object') {
         return loadActiveOpportunities(env.DB, 50);
     }
     const payload = body;
     if (Array.isArray(payload.opportunities)) {
-        return payload.opportunities.filter(isPublicOpportunity);
+        return ensureStoredOpportunities(env, payload.opportunities.filter(isPublicOpportunity));
     }
     if (Array.isArray(payload.eventIds)) {
         const loaded = [];
@@ -121,6 +121,20 @@ async function resolveAssessTargets(env, body) {
     }
     const limit = typeof payload.limit === 'number' && payload.limit > 0 ? Math.min(Math.trunc(payload.limit), 100) : 50;
     return loadActiveOpportunities(env.DB, limit);
+}
+/** Persist inline assess targets first so assessment FKs to opportunity_records succeed. */
+async function ensureStoredOpportunities(env, opportunities) {
+    const receivedAt = new Date().toISOString();
+    const stored = [];
+    for (const opportunity of opportunities) {
+        const receipt = await persistOpportunity(env.DB, {
+            sourceRunId: 'assess-swarm-inline',
+            receivedAt,
+            opportunity
+        });
+        stored.push({ ...opportunity, eventId: receipt.eventId });
+    }
+    return stored;
 }
 function isPublicOpportunity(value) {
     if (!value || typeof value !== 'object')
@@ -237,7 +251,12 @@ async function persistLoaded(env, records, preloadErrors, options) {
         try {
             const receipt = await persistOpportunity(env.DB, { sourceRunId: options.sourceRunId, receivedAt: options.receivedAt, opportunity: record.opportunity });
             results.push(receipt);
-            if (autoAssess && (receipt.disposition === 'created' || receipt.disposition === 'amended')) {
+            // Retry assess when ingest previously stored the notice but assessment failed:
+            // unchanged pulls still need a first assessment.
+            const needsAssess = autoAssess && (receipt.disposition === 'created'
+                || receipt.disposition === 'amended'
+                || !(await hasOpportunityAssessment(env.DB, receipt.eventId)));
+            if (needsAssess) {
                 const opportunity = { ...record.opportunity, eventId: receipt.eventId };
                 try {
                     const kickoff = assessAndAssignSwarm(opportunity, { assessedAt: options.receivedAt });
